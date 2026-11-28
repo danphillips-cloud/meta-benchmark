@@ -5,6 +5,12 @@ import (
 	"testing"
 )
 
+func TestVersionString(t *testing.T) {
+	if versionString() != "meta-benchmark dev" {
+		t.Errorf("version = %q, want the dev build label", versionString())
+	}
+}
+
 func TestParseArgsForms(t *testing.T) {
 	args, msg, code := parseArgs([]string{"--provider", "echo", "hi", "there", "--minimal", "--timeout", "30"})
 	if code != -1 || msg != "" {

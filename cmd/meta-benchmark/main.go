@@ -20,6 +20,11 @@ import (
 	"meta-benchmark/internal/server"
 )
 
+// version is set by GoReleaser through ldflags at release time.
+var version = "dev"
+
+func versionString() string { return "meta-benchmark " + version }
+
 func main() { os.Exit(run(os.Args[1:])) }
 
 type cliArgs struct {
@@ -167,6 +172,10 @@ func run(argv []string) int {
 	// SIGINT as ignored. Restore the default disposition first,
 	// then install our own handling for runs.
 	signal.Reset(os.Interrupt)
+	if len(argv) == 1 && argv[0] == "--version" {
+		fmt.Println(versionString())
+		return 0
+	}
 	if len(argv) > 0 && argv[0] == "serve" {
 		return runServe()
 	}
