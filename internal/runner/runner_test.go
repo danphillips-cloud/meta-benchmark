@@ -223,6 +223,18 @@ func TestRunPromptDispatchesEveryProvider(t *testing.T) {
 	}
 }
 
+func TestTimeoutRecordsEmptyErrorStringLikePython(t *testing.T) {
+	result := fakeResult(Result{TimedOut: true, ExitCode: -15})
+	r, _ := newFakeRunner(t, result)
+	rep, err := r.RunPrompt(context.Background(), "hi", Options{Provider: "meta"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Error == nil || *rep.Error != "" {
+		t.Fatalf("error = %v, want a present empty string like Python", rep.Error)
+	}
+}
+
 func TestSummaryDashesWhenUnrecorded(t *testing.T) {
 	result := fakeResult(Result{Calls: []report.Call{{InputTokens: i64(10)}}})
 	r, out := newFakeRunner(t, result)

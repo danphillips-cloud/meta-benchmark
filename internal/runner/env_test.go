@@ -219,6 +219,70 @@ func TestResolveDataDirIsAbsolute(t *testing.T) {
 	}
 }
 
+func TestEndpointForRoutesByModel(t *testing.T) {
+	t.Setenv("META_BASE_URL", "https://meta.example/")
+	t.Setenv("ANTHROPIC_BASE_URL", "https://anth.example/")
+	t.Setenv("MODEL_API_KEY", "meta-key")
+	t.Setenv("ANTHROPIC_API_KEY", "anth-key")
+	base, key := EndpointFor("muse-wonder-1.0")
+	if base != "https://meta.example" || key != "meta-key" {
+		t.Errorf("muse endpoint = %s %q", base, key)
+	}
+	base, key = EndpointFor("claude-x")
+	if base != "https://anth.example" || key != "anth-key" {
+		t.Errorf("anthropic endpoint = %s %q", base, key)
+	}
+	if PaidNotice("muse-wonder-1.0") != "Paid run: uses MODEL_API_KEY" {
+		t.Errorf("notice = %q", PaidNotice("muse-wonder-1.0"))
+	}
+}
+
+func TestHarnessVersionFromBinaryAndEchoSkips(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "muse")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'Muse Code 9.9.9-test'\necho second-line\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	harnessCache.Delete("meta")
+	defer harnessCache.Delete("meta")
+	got := HarnessVersion("meta")
+	if got == nil || *got != "Muse Code 9.9.9-test" {
+		t.Errorf("version = %v", got)
+	}
+	if HarnessVersion("echo") != nil || HarnessVersion("anthropic") != nil {
+		t.Error("echo and direct API runs store no harness version")
+	}
+	// Cached after the binary goes away.
+	t.Setenv("PATH", t.TempDir())
+	if again := HarnessVersion("meta"); again == nil || *again != "Muse Code 9.9.9-test" {
+		t.Errorf("cached version = %v", again)
+	}
+}
+
+func TestCompareModelsForDefaultsAndSchedule(t *testing.T) {
+	os.Unsetenv("COMPARE_META")
+	models, err := CompareModelsFor("meta")
+	if err != nil || len(models) != 4 {
+		t.Fatalf("meta models = %+v %v", models, err)
+	}
+	if _, err := CompareModelsFor("bogus"); err == nil {
+		t.Error("unknown mode must error")
+	}
+	t.Setenv("COMPARE_MODELS", "meta:custom-a, echo")
+	custom, err := CompareModelsFor("custom")
+	if err != nil || len(custom) != 2 || custom[0].Model != "custom-a" {
+		t.Fatalf("custom = %+v %v", custom, err)
+	}
+	legs := []ProviderModel{{Provider: "meta", Model: "a", HasModel: true},
+		{Provider: "meta", Model: "b", HasModel: true}}
+	rounds := CompareSchedule(legs, 3)
+	if len(rounds) != 3 || rounds[0].Order[0].Model != "a" ||
+		rounds[1].Order[0].Model != "b" || rounds[2].Order[0].Model != "a" {
+		t.Fatalf("schedule must alternate: %+v", rounds)
+	}
+}
+
 func contains(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {

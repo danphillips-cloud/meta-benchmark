@@ -127,6 +127,18 @@ func TestOldRunningWithoutReportIsNotRunning(t *testing.T) {
 	}
 }
 
+func TestRowsWithoutRunIDKeepSeparateSlots(t *testing.T) {
+	dataDir := t.TempDir()
+	rowA := `{"at":"2026-01-01T00:00:00+00:00","prompt":"one","model":"m","provider":"meta","status":"completed","exit_code":0,"error":null,"wall_ms":1,"calls":[]}`
+	rowB := `{"at":"2026-01-01T00:00:01+00:00","prompt":"two","model":"m","provider":"meta","status":"completed","exit_code":0,"error":null,"wall_ms":2,"calls":[]}`
+	writeFile(t, filepath.Join(dataDir, "index.jsonl"), rowA+"\n"+rowB+"\n")
+	srv := New(Config{DataDir: dataDir, WebFS: testWebFS()})
+	data := srv.ReadLogs("")
+	if got := len(data["sessions"].([]any)); got != 2 {
+		t.Fatalf("id-less rows collapsed: sessions = %d", got)
+	}
+}
+
 func TestNoInventedZerosForMissingModel(t *testing.T) {
 	dataDir := t.TempDir()
 	// No durations and no api_ms: model time is nil, not 0.
