@@ -701,13 +701,16 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, opts Options) (re
 	rep.MetricsUnavailable = status == "completed" && len(result.Calls) == 0 && provider != "codex"
 	rep.BillingMode = result.BillingMode
 	rep.ReasoningEffort = result.ReasoningEffort
+	// Mirror the Python or-chain exactly: a non-completed run
+	// with no earlier error records the stderr tail even when
+	// it is empty, so error is "" there rather than null.
 	switch {
 	case result.NeedsApproval != nil && *result.NeedsApproval != "":
 		msg := "waiting for approval: " + *result.NeedsApproval
 		rep.Error = &msg
 	case result.ErrorOverride != nil && *result.ErrorOverride != "":
 		rep.Error = result.ErrorOverride
-	case status != "completed" && stderrTail != "":
+	case status != "completed":
 		rep.Error = &stderrTail
 	}
 	r.applyCost(&rep, result, provider, opts.Pricing)
