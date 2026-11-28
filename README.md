@@ -23,6 +23,17 @@ Start with the [user guide](docs/user-guide.md) for an offline first run. Use th
 
 Python 3.11 through 3.15 on macOS or Linux, and Muse Code. CI tests 3.11 and 3.15. An older Python stops with a message. Windows works through WSL. Native Windows Python is not supported. Claude Code and Codex runs need their respective CLIs. The direct API route needs only Python and a key.
 
+Tagged releases also ship a single Go binary for macOS and Linux on arm64 and amd64. I keep the Python route until one clean Go release is out. The Go binary needs Muse Code for Muse runs. It needs no Python, Node, or Go toolchain.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/danphillips-cloud/meta-benchmark/main/install.sh | sh
+meta-benchmark --provider echo "hi"
+```
+
+The installer verifies the SHA-256 checksum, then copies `meta-benchmark` into `~/.local/bin`. Run it from a project directory. Run data lands in `./muse-runs` unless `META_BENCHMARK_HOME` points somewhere else.
+
+On Windows, I run it inside WSL2 with Ubuntu. I install WSL from [Microsoft Learn](https://learn.microsoft.com/en-us/windows/wsl/wsl2-install), clone this repo under `~/`, and keep it off `/mnt/c`. Then I install the Linux build of Muse inside WSL from [Meta's Muse docs](https://dev.meta.ai/docs/muse-code.md) and run the same installer. Native Windows is not supported. WSL2 forwards `127.0.0.1`, so the printed page address opens in a Windows browser.
+
 ## Getting started
 
 ### 1. Clone
@@ -236,10 +247,19 @@ The default `meta` route uses Muse Code. Use `echo` for an offline exercise, `cl
 | `ANTHROPIC_MAX_TOKENS` | `8192` | Output cap for `anthropic` runs |
 | `PORT` | `8765` | Results page port. If another app holds it, the launcher says so and runs carry on without the page. A value that is not a whole number stops the launcher with a message and exit code 2 |
 | `RUN_MUSE_NO_UI` | unset | Any value skips the web page. Use `1` |
+| `META_BENCHMARK_HOME` | current directory | Go binary only. Parent directory for `muse-runs/` when the default location is not right. I point it at my Linux home directory under WSL |
 
 Run data stays in `muse-runs/`, which is gitignored. The page is served on `127.0.0.1` only.
 
 ## Development
+
+Run the Go tests:
+
+```sh
+go vet ./...
+go test ./...
+go run ./cmd/meta-benchmark --provider echo "hi"
+```
 
 Run the Python tests:
 
