@@ -260,6 +260,37 @@ func TestHarnessVersionFromBinaryAndEchoSkips(t *testing.T) {
 	}
 }
 
+func TestAuxiliaryProviderProbesDoNotExecuteWindowsBinaryUnderWSL(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "executed.marker")
+	for _, name := range []string{"Muse", "claude"} {
+		script := "#!/bin/sh\nprintf executed > \"" + marker + "\"\nexit 99\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	oldLookPath, oldWSLNow := lookPath, isWSLNow
+	defer func() { lookPath, isWSLNow = oldLookPath, oldWSLNow }()
+	lookPath = func(name string) (string, error) {
+		return "/mnt/c/fake/" + name + ".exe", nil
+	}
+	isWSLNow = func() bool { return true }
+	harnessCache.Delete("claude-code")
+	defer harnessCache.Delete("claude-code")
+
+	if version := HarnessVersion("claude-code"); version != nil {
+		t.Errorf("Windows binary version probe returned %q", *version)
+	}
+	if allowance := CaptureAllowanceStart(nil); allowance != nil {
+		t.Errorf("Windows binary allowance probe returned %+v", allowance)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("provider binary executed before the WSL guard (stat err: %v)", err)
+	}
+}
+
 func TestCompareModelsForDefaultsAndSchedule(t *testing.T) {
 	os.Unsetenv("COMPARE_META")
 	models, err := CompareModelsFor("meta")
