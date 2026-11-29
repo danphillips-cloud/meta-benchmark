@@ -860,6 +860,22 @@ class NoInventedZerosTest(unittest.TestCase):
         self.assertIn("model –", out.getvalue())
         self.assertNotIn("model 0 ms", out.getvalue())
 
+    def test_terminal_summary_describes_echo_as_no_model_call(self):
+        import contextlib
+        report = {"status": "completed", "provider": "echo",
+                  "model": "echo", "metrics_unavailable": True,
+                  "error": None, "timeout_seconds": 5, "run_id": "r-echo"}
+        r = {"wall_ms": 1050, "calls": [], "api_ms": None,
+             "totals": None, "reply": "hi", "needs_approval": None}
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as td, \
+                contextlib.redirect_stdout(out):
+            run_muse.print_summary(report, r, Path(td))
+        self.assertIn(
+            "[echo/echo] wall 1050 ms · no model call · completed",
+            out.getvalue())
+        self.assertNotIn("model metrics unavailable", out.getvalue())
+
     def test_strict_totals_one_missing_value_is_none(self):
         # One call recorded, one missing. Every total is unknown,
         # never a partial sum. api_ms still serves as model time.
