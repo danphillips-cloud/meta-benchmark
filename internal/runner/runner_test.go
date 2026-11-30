@@ -168,6 +168,25 @@ func TestRunPromptEchoRecordsEchoModel(t *testing.T) {
 	}
 }
 
+func TestRunPromptEchoSummarySaysNoModelCall(t *testing.T) {
+	result := fakeResult(Result{Calls: []report.Call{}, WallMS: 1050})
+	r, out := newFakeRunner(t, result)
+	rep, err := r.RunPrompt(context.Background(), "hi", Options{Provider: "echo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.MetricsUnavailable {
+		t.Fatal("echo report must retain metrics_unavailable semantics")
+	}
+	summary := out.String()
+	if !strings.Contains(summary, "[echo/echo] wall 1050 ms · no model call · completed") {
+		t.Errorf("summary = %q", summary)
+	}
+	if strings.Contains(summary, "model metrics unavailable") {
+		t.Errorf("echo summary must not sound like missing telemetry: %q", summary)
+	}
+}
+
 func TestRunPromptStatuses(t *testing.T) {
 	tool := "FakeTool"
 	cases := []struct {

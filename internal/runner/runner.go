@@ -385,7 +385,10 @@ func (r *Runner) PrintSummary(rep report.Report, result Result, runDir string) {
 	}
 	label := strVal(rep.Provider) + "/" + strVal(rep.Model)
 	allowText := planUsageText(rep)
-	if rep.MetricsUnavailable {
+	if strVal(rep.Provider) == "echo" {
+		fmt.Fprintf(out, "[%s] wall %d ms · no model call · %s%s\n",
+			label, result.WallMS, status, allowText)
+	} else if rep.MetricsUnavailable {
 		fmt.Fprintf(out, "[%s] wall %d ms · model metrics unavailable (no model records in session log)%s\n",
 			label, result.WallMS, allowText)
 	} else {

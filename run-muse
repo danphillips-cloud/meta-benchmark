@@ -1188,7 +1188,10 @@ def print_summary(report, r, run_dir):
     status = report["status"]
     label = f"{report['provider']}/{report['model']}"
     allow_text = _plan_usage_text(report)
-    if report["metrics_unavailable"]:
+    if report["provider"] == "echo":
+        print(f"[{label}] wall {r['wall_ms']} ms · no model call "
+              f"· {status}{allow_text}")
+    elif report["metrics_unavailable"]:
         print(f"[{label}] wall {r['wall_ms']} ms · "
               "model metrics unavailable "
               f"(no model records in session log){allow_text}")

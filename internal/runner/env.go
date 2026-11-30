@@ -205,6 +205,10 @@ func HarnessVersion(provider string) *string {
 		binary = "codex"
 	}
 	var version *string
+	if guardProviderBinary(binary) != "" {
+		harnessCache.Store(provider, version)
+		return version
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if out, err := exec.CommandContext(ctx, binary, "--version").Output(); err == nil {
@@ -437,6 +441,9 @@ func CountedCost(model string, costUSD *float64, costSource *string) *float64 {
 // and the run carries on with a dash. The exec function is
 // injectable so tests never execute anything.
 func CaptureAllowanceStart(execFn func() ([]byte, error)) *pricing.Allowance {
+	if execFn == nil && guardProviderBinary("muse") != "" {
+		return nil
+	}
 	if execFn == nil {
 		execFn = func() ([]byte, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
