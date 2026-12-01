@@ -315,7 +315,7 @@ func ToReportCalls(calls []muselog.Call) []report.Call {
 			Model: c.Model, DurationMS: c.DurationMS, InputTokens: c.InputTokens,
 			OutputTokens: c.OutputTokens, CachedTokens: c.CachedTokens,
 			ReasoningTokens: c.ReasoningTokens, Retries: &retries,
-			StalledMS: int64ToFloat(c.StalledMS)})
+			StalledMS: int64ToFloat(c.StalledMS), StalledPresent: true})
 	}
 	return out
 }

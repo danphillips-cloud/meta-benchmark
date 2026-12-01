@@ -158,10 +158,13 @@ python3 scripts/live_check.py \
   --tier paid \
   --allow-paid \
   --paid-providers anthropic,claude-code,codex \
+  --codex-model YOUR_CODEX_MODEL \
   --work-root /tmp/meta-benchmark-live-paid
 ```
 
 The Meta routes in the paid tier also default to `muse-ember-1.0`. The Claude routes keep a representative Claude model because that route is the thing under test.
+
+The Codex pairs need a model from `--codex-model` or `BENCH_CODEX_MODEL`. Both launchers refuse Codex without one so the recorded run always names what was measured. Without a model or a `codex` binary on PATH, the harness records those two pairs as skipped with the reason instead of failing them.
 
 I keep paid approval narrow. Approve the providers in the command for that pass only. Do not turn a general statement about cost into permission for later paid runs.
 

@@ -1301,15 +1301,24 @@ class Harness:
                             ["--provider", "anthropic", "--model", self.args.anthropic_claude_model,
                              "Reply with exactly: pong"])
                     if "codex" in providers:
-                        codex_model_args = ["--provider", "codex"]
-                        if self.args.codex_model:
-                            codex_model_args += ["--model", self.args.codex_model]
-                        self.paid_pair(
-                            "PAID-CODEX-TEXT", "Codex text task",
-                            codex_model_args + ["Reply with exactly: pong"])
-                        self.paid_pair(
-                            "PAID-CODEX-TOOL", "Codex workspace task",
-                            codex_model_args + ["Use the shell to run: printf 4"])
+                        skip_reason = codex_skip_reason(
+                            self.args.codex_model, shutil.which("codex"))
+                        if skip_reason:
+                            for check_id, title in (
+                                    ("PAID-CODEX-TEXT", "Codex text task"),
+                                    ("PAID-CODEX-TOOL", "Codex workspace task")):
+                                self.record(CheckResult(
+                                    check_id, "paid", title, "skip", skip_reason,
+                                    started_at=utc_now(), finished_at=utc_now()))
+                        else:
+                            codex_model_args = ["--provider", "codex",
+                                                "--model", self.args.codex_model]
+                            self.paid_pair(
+                                "PAID-CODEX-TEXT", "Codex text task",
+                                codex_model_args + ["Reply with exactly: pong"])
+                            self.paid_pair(
+                                "PAID-CODEX-TOOL", "Codex workspace task",
+                                codex_model_args + ["Use the shell to run: printf 4"])
 
             if self.tier_at_least("live"):
                 self.cross_read_check("final", "main", "main")
@@ -1331,6 +1340,21 @@ class Harness:
         return 1 if any(item.status in {"fail", "error"} for item in self.results) else 0
 
 
+def codex_skip_reason(model: str, binary: str | None) -> str | None:
+    """Why the Codex paid pairs cannot run here, or None if they can.
+
+    Both launchers refuse Codex without an explicit model so the
+    recorded run always names what was measured. A machine with
+    no model configured or no codex binary has nothing to compare,
+    so the harness skips those pairs instead of failing them.
+    """
+    if binary is None:
+        return "codex binary not found on PATH"
+    if not model:
+        return "no Codex model configured, pass --codex-model or set BENCH_CODEX_MODEL"
+    return None
+
+
 def self_test() -> int:
     defaults = parse_args([])
     assert defaults.meta_model == "muse-ember-1.0"
@@ -1345,6 +1369,19 @@ def self_test() -> int:
     assert normalize_stdout("run 20260101-120000-abcdef took 12s", {}) == "run RUNID took Ns"
     secret_env = {"META_API_KEY": "secret-value"}
     assert "secret-value" not in redact("token secret-value", secret_env)
+    assert codex_skip_reason("some-model", "/usr/bin/codex") is None
+    assert "BENCH_CODEX_MODEL" in codex_skip_reason("", "/usr/bin/codex")
+    assert "PATH" in codex_skip_reason("some-model", None)
+    saved_codex_model = os.environ.get("BENCH_CODEX_MODEL")
+    os.environ["BENCH_CODEX_MODEL"] = "env-model"
+    try:
+        assert parse_args([]).codex_model == "env-model"
+        assert parse_args(["--codex-model", "flag-model"]).codex_model == "flag-model"
+    finally:
+        if saved_codex_model is None:
+            del os.environ["BENCH_CODEX_MODEL"]
+        else:
+            os.environ["BENCH_CODEX_MODEL"] = saved_codex_model
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         assert ensure_under(root / "child", root, "child") == (root / "child").resolve()
@@ -1381,7 +1418,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--claude-anthropic-model", default="claude-sonnet-5-5")
     parser.add_argument("--anthropic-meta-model", default="muse-ember-1.0")
     parser.add_argument("--anthropic-claude-model", default="claude-sonnet-5-5")
-    parser.add_argument("--codex-model", default="")
+    parser.add_argument("--codex-model", default=os.environ.get("BENCH_CODEX_MODEL", ""),
+                        help="Codex model for the paid pairs (default: BENCH_CODEX_MODEL)")
     parser.add_argument("--wsl-fake-exe-dir", default=None,
                         help="operator-approved directory under /mnt for guard staging")
     parser.add_argument("--self-test", action="store_true")

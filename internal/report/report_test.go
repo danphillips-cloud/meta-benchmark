@@ -170,6 +170,68 @@ func TestCacheCreationPresence(t *testing.T) {
 	}
 }
 
+// retries and stalled_ms exist only on calls harvested from a
+// Muse session log. Python omits both keys on Claude stream,
+// direct API, and Codex calls, and writes a present null for
+// stalled_ms when a harvested call never stalled. The paid live
+// parity run on 2026-11-30 caught Go writing both keys as null
+// on every call. Key presence is asserted strictly here, unlike
+// the round trip above.
+func TestRetriesStalledPresence(t *testing.T) {
+	callKeys := func(t *testing.T, data []byte) map[string]any {
+		t.Helper()
+		decoded, ok := decodePlain(t, data).(map[string]any)
+		if !ok {
+			t.Fatalf("call did not decode to an object: %s", data)
+		}
+		return decoded
+	}
+
+	// Harvested shape: both keys present, stalled_ms null.
+	var harvested Call
+	if err := json.Unmarshal([]byte(`{"model":"m","retries":0,"stalled_ms":null}`), &harvested); err != nil {
+		t.Fatal(err)
+	}
+	if harvested.Retries == nil || *harvested.Retries != 0 {
+		t.Errorf("harvested retries = %v, want a recorded 0", harvested.Retries)
+	}
+	if !harvested.StalledPresent || harvested.StalledMS != nil {
+		t.Errorf("harvested stalled = present %v value %v, want present null",
+			harvested.StalledPresent, harvested.StalledMS)
+	}
+	back, err := json.Marshal(harvested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := callKeys(t, back)
+	if got, ok := keys["retries"]; !ok || got != float64(0) {
+		t.Errorf("harvested round trip retries = %v (present %v), want present 0", got, ok)
+	}
+	if got, ok := keys["stalled_ms"]; !ok || got != nil {
+		t.Errorf("harvested round trip stalled_ms = %v (present %v), want present null", got, ok)
+	}
+
+	// Provider shape: both keys absent, and they stay absent.
+	var provider Call
+	if err := json.Unmarshal([]byte(`{"model":"m","stop_reason":"end_turn"}`), &provider); err != nil {
+		t.Fatal(err)
+	}
+	if provider.StalledPresent || provider.Retries != nil || provider.StalledMS != nil {
+		t.Errorf("provider call gained retry state: %+v", provider)
+	}
+	back, err = json.Marshal(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys = callKeys(t, back)
+	if _, ok := keys["retries"]; ok {
+		t.Errorf("provider round trip wrote retries: %s", back)
+	}
+	if _, ok := keys["stalled_ms"]; ok {
+		t.Errorf("provider round trip wrote stalled_ms: %s", back)
+	}
+}
+
 // testdata/fixtures mirrors tests/fixtures byte for byte. When a
 // Python fixture changes, this fails until the copy is refreshed.
 func TestFixturesMirrorPython(t *testing.T) {
