@@ -242,6 +242,41 @@ func TestRunPromptDispatchesEveryProvider(t *testing.T) {
 	}
 }
 
+// A provider that fails before harvesting anything (a missing
+// API key is the live example) leaves Calls and Timeline unset
+// in its Result. Python still records empty lists from
+// BASE_REPORT. The paid live parity run on 2026-11-30 caught Go
+// recording "timeline": null for exactly that failure.
+func TestFailedRunRecordsEmptyListsLikePython(t *testing.T) {
+	r, _ := newFakeRunner(t, Result{ExitCode: 1})
+	rep, err := r.RunPrompt(context.Background(), "hi",
+		Options{Provider: "anthropic", Model: "muse-ember-1.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Status == nil || *rep.Status != "failed" {
+		t.Fatalf("status = %v, want failed", rep.Status)
+	}
+	if rep.Calls == nil || rep.Timeline == nil {
+		t.Fatalf("calls nil %v, timeline nil %v, want empty lists",
+			rep.Calls == nil, rep.Timeline == nil)
+	}
+	data, err := os.ReadFile(filepath.Join(r.DataDir, *rep.RunID, "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"calls", "timeline"} {
+		list, ok := stored[key].([]any)
+		if !ok || len(list) != 0 {
+			t.Errorf("stored %s = %#v, want an empty list", key, stored[key])
+		}
+	}
+}
+
 func TestTimeoutRecordsEmptyErrorStringLikePython(t *testing.T) {
 	result := fakeResult(Result{TimedOut: true, ExitCode: -15})
 	r, _ := newFakeRunner(t, result)

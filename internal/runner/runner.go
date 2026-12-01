@@ -684,6 +684,15 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, opts Options) (re
 	rep.Reply = result.Reply
 	rep.Calls = result.Calls
 	rep.Timeline = result.Timeline
+	// Python starts every report from BASE_REPORT with empty
+	// lists. A provider that failed before harvesting anything
+	// leaves these nil, which would marshal as null.
+	if rep.Calls == nil {
+		rep.Calls = []report.Call{}
+	}
+	if rep.Timeline == nil {
+		rep.Timeline = []report.TimelineRow{}
+	}
 	rep.APIMS = result.APIMS
 	rep.TTFTMS = result.TTFTMS
 	rep.NumTurns = intPtrFrom(result.NumTurns)

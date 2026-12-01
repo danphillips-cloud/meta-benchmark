@@ -73,6 +73,13 @@ type Report struct {
 // CacheCreationPresent records whether the key existed at all:
 // the legacy Anthropic rule in lib/server.py treats an absent key
 // differently from a present null, and a plain pointer cannot.
+//
+// Retries and StalledMS follow the same rule. Python only writes
+// those keys on calls harvested from a Muse session log, where
+// retries is always a count and stalled_ms may be a present null.
+// Claude stream, direct API, and Codex calls omit both keys.
+// StalledPresent keeps that present null apart from a plain
+// absent key, exactly like CacheCreationPresent.
 type Call struct {
 	Model               *string  `json:"model"`
 	DurationMS          *float64 `json:"duration_ms"`
@@ -82,11 +89,12 @@ type Call struct {
 	ReasoningTokens     *int64   `json:"reasoning_tokens"`
 	CacheCreationTokens *int64   `json:"cache_creation_tokens,omitempty"`
 	FreshInputTokens    *int64   `json:"fresh_input_tokens,omitempty"`
-	Retries             *int     `json:"retries"`
-	StalledMS           *float64 `json:"stalled_ms"`
+	Retries             *int     `json:"retries,omitempty"`
+	StalledMS           *float64 `json:"stalled_ms,omitempty"`
 	StopReason          *string  `json:"stop_reason,omitempty"`
 
 	CacheCreationPresent bool `json:"-"`
+	StalledPresent       bool `json:"-"`
 }
 
 func (c *Call) UnmarshalJSON(data []byte) error {
@@ -99,7 +107,24 @@ func (c *Call) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	_, c.CacheCreationPresent = raw["cache_creation_tokens"]
+	_, c.StalledPresent = raw["stalled_ms"]
 	return nil
+}
+
+// MarshalJSON restores a present-null stalled_ms that omitempty
+// would drop. Every other key keeps plain struct marshaling.
+func (c Call) MarshalJSON() ([]byte, error) {
+	type plain Call
+	data, err := json.Marshal((*plain)(&c))
+	if err != nil || !c.StalledPresent || c.StalledMS != nil {
+		return data, err
+	}
+	// Fields before the omitempty group always marshal, so the
+	// object is never empty and appending one more key is safe.
+	out := make([]byte, 0, len(data)+len(`,"stalled_ms":null`))
+	out = append(out, data[:len(data)-1]...)
+	out = append(out, `,"stalled_ms":null}`...)
+	return out, nil
 }
 
 // TimelineRow is one recorded step in a run.
