@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   BrowserRouter, Link, Navigate, Route, Routes, matchPath, useLocation, useNavigate, useSearchParams,
 } from "react-router";
-import { FILTER_KEYS, comparisonHref, activeFilterChips, breadcrumb, dataSignature, recentRuns, latestOnly, markWalkthroughSeen, parseRunsQuery, walkthroughSeen, walkthroughSteps } from "./format.js";
+import { FILTER_KEYS, RADAR_MIN_RUNS, comparisonHref, activeFilterChips, breadcrumb, dataSignature, recentRuns, latestOnly, markWalkthroughSeen, parseRunsQuery, walkthroughSeen, walkthroughSteps } from "./format.js";
 import { deleteRun, download, fetchLogs } from "./api.js";
 import { BrandGlyph, ExternalIcon, MenuIcon, MoonIcon, NavIcon, SunIcon } from "./components/widgets.jsx";
 import Walkthrough from "./components/walkthrough.jsx";
@@ -390,7 +390,7 @@ function AppShell() {
                   <li>Timeline middle column is time to the next step, not step cost.</li>
                   <li><strong>Replay</strong> plays the selected run back at its recorded step times. Counters count only calls that had landed by the playhead. Model bar starts are derived from recorded model time. Steps with no recorded time stay off the ruler. The thin lane under the ruler holds named tool and approval segments at true width, so short tools are slivers.</li>
                   <li><strong>X-ray</strong> shows what Muse sent on each model call, lane by lane, in recorded bytes. Bytes are not tokens and are never converted. The token table under the bars is a separate unit. A partial note means the log omitted some lane groups for that call.</li>
-                  <li><strong>Radar</strong> lines medians up by prompt and harness version. Run <code>./run-muse --suite</code> after a Muse update to fill a new column. A change figure needs at least two completed runs on both versions and is plain arithmetic on medians. The report buttons generate those same numbers as markdown.</li>
+                  <li><strong>Radar</strong> lines medians up by prompt and harness version. Run <code>./run-muse --suite</code> after a Muse update to fill a new column. A change figure needs at least {RADAR_MIN_RUNS} recorded observations on both versions and is plain arithmetic on medians. The report buttons generate those same numbers as markdown.</li>
                   <li><strong>Why was this slow</strong> ranks one run from recorded data only. Buckets show where the wall went. Findings name what stands out inside them, like a stall inside model time. Thresholds only choose what surfaces. Every number is recorded, and Watch links open Replay at that moment.</li>
                 </ul>
                 <p><code>./run-muse</code> prompt loop · <code>./run-muse "hi"</code> single run · <code>./run-muse --compare meta "hi"</code> one prompt, four Meta models · <code>python3 tests/test_tool.py</code> tests</p>
