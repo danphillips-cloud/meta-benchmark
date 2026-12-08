@@ -16,10 +16,10 @@ I built this for the [Meta AI Developer Hackathon](https://cerebralvalley.ai/e/m
 
 Start with the [user guide](docs/user-guide.md) for an offline first run. Use the [glossary](docs/glossary.md) to look up a dashboard label or calculation. The [prompt gallery](docs/getting-started.md) has five tasks you can try, and the [Codex guide](docs/openai.md) covers OpenAI setup and three-way comparisons.
 
-<picture>
+<a href="docs/images/overview-light.jpg"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.jpg">
   <img src="docs/images/overview-light.jpg" alt="The Overview page for one recorded run: time split cards, input tokens, and a ranked explanation of where the time went">
-</picture>
+</picture></a>
 
 ## Requirements
 
@@ -90,24 +90,24 @@ Overview, above, gives the time split and a plain-words account of where the tim
 
 **Timeline** charts each model call in order, with input tokens as the line, then lists every recorded step.
 
-<picture>
+<a href="docs/images/timeline-light.jpg"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/timeline-dark.jpg">
   <img src="docs/images/timeline-light.jpg" alt="Timeline: a bar per model call for the stopwatch run, input tokens as a line, and the full step list below">
-</picture>
+</picture></a>
 
 **Replay** plays the run back on its recorded clock. Calls land where they landed.
 
-<picture>
+<a href="docs/images/replay-light.jpg"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/replay-dark.jpg">
   <img src="docs/images/replay-light.jpg" alt="Replay paused mid-run: model call 3 in flight, 2 of 4 calls landed">
-</picture>
+</picture></a>
 
 **X-ray** shows what Muse sent on each call. Here the prompt was 650 bytes of a 108,467 byte first request.
 
-<picture>
+<a href="docs/images/xray-light.jpg"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/xray-dark.jpg">
   <img src="docs/images/xray-light.jpg" alt="X-ray: request bytes per call split into system prompt, run context, conversation and tool results, growing over 4 calls">
-</picture>
+</picture></a>
 
 Then check the work itself. In this example the generated folder sits in the run's own workspace, under `muse-runs/<run id>/workspace/stopwatch/`, so nothing in the repo changes. Open its `index.html`, press Space, then L a few times. The fastest lap should turn green and the slowest red.
 
@@ -153,10 +153,10 @@ Final reply under 100 words with the controls and the check result."
 
 Compare shows medians across completed runs and a sample size for each metric. Times and output speed also show their observed ranges when available.
 
-<picture>
+<a href="docs/images/compare-light.jpg"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/compare-dark.jpg">
   <img src="docs/images/compare-light.jpg" alt="Compare: Muse Wonder and Muse Spark on the same prompt across three rounds, with median wall time, model time, tokens, output speed and plan usage for each">
-</picture>
+</picture></a>
 
 The [getting started guide](docs/getting-started.md) has five longer one-shot app prompts, plus a frame for writing your own.
 
@@ -176,10 +176,10 @@ Input and output count the tokens recorded by the harness. Last-call and whole-r
 
 Muse subscription runs show movement in plan limits when recorded. Paid routes can show a reported or computed USD cost. Codex cost stays unknown. [Cost and allowance](docs/glossary.md#cost-and-allowance)
 
-<picture>
+<a href="docs/images/overview-api-light.jpg"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-api-dark.jpg">
   <img src="docs/images/overview-api-light.jpg" alt="Overview for a Claude Code run on Meta's API: the Cost card reads $0.1603 at Meta list, and Tools, Approval wait and Muse show dashes">
-</picture>
+</picture></a>
 
 On an API route the Cost card shows dollars, as above. The dashes are expected. Claude Code does not report tool, approval or per-call model time.
 
@@ -189,10 +189,10 @@ Medians use completed runs and count observations separately for each metric. Al
 
 Radar lines that same prompt history up by harness version. Run the fixed prompt suite after a Muse update and the newest version gets its own column, with a wall-time change once both sides have enough measured runs.
 
-<picture>
+<a href="docs/images/radar-light.jpg"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/radar-dark.jpg">
   <img src="docs/images/radar-light.jpg" alt="Radar: checked suite prompts grouped by model and Muse harness version, with median times per version and the change in wall time">
-</picture>
+</picture></a>
 
 ### Imported turns
 
