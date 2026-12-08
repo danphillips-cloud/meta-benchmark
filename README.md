@@ -4,7 +4,7 @@ A local benchmark tool for Muse Code, Meta's coding agent. Give it a prompt and 
 
 I built this for the [Meta AI Developer Hackathon](https://cerebralvalley.ai/e/meta-ai-developer-hackathon).
 
-![A fuzzy coach with a clipboard and a stopwatch, standing on a gym floor between rows of server racks](docs/images/coach.jpg)
+![The jolly Muse mascot as a finish-line timekeeper, holding a stopwatch and a results clipboard under a meta-benchmark finish gantry as glowing model trails race past server racks](docs/images/jolly-timekeeper.jpg)
 
 - **Time.** Where each run's time went: model, tools, approval wait, and Muse's own overhead.
 - **Cost.** In the unit you pay in: how much of your Muse plan's limits a run used, or dollars for API runs.

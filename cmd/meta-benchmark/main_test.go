@@ -48,5 +48,14 @@ func TestParseArgsErrors(t *testing.T) {
 	}
 	if _, msg, code := parseArgs([]string{"--help"}); code != 0 || !strings.Contains(msg, "usage:") {
 		t.Errorf("help = %q code %d", msg, code)
+	} else {
+		for _, want := range []string{"--compare", "--repeat", "--race", "--watch", "--retro", "--suite|--manifest", "--dry-run", "--resume", "--fresh", "--version", "meta-benchmark serve"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("help missing %q:\n%s", want, msg)
+			}
+		}
+		if strings.Contains(msg, "Unported modes") {
+			t.Errorf("help still claims modes are unported:\n%s", msg)
+		}
 	}
 }

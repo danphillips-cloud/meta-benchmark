@@ -25,6 +25,39 @@ var version = "dev"
 
 func versionString() string { return "meta-benchmark " + version }
 
+const usageText = `usage: meta-benchmark [--provider P] [--model M] [--minimal] [--timeout N]
+                    [--compare {meta,claude,custom}] [--repeat N] [--race]
+                    [--watch [SESSION]] [--retro]
+                    [--suite|--manifest [FILE]] [--dry-run] [--resume] [--fresh]
+                    [prompt ...]
+       meta-benchmark --version
+       meta-benchmark serve
+
+With no prompt, opens the prompt loop.
+
+options:
+  --provider P
+  --model M
+  --minimal             repeatable context: no reminders, no foreign context
+  --timeout N           per-run timeout in seconds (default 1800, 300 for
+                        claude-code, anthropic and codex)
+  --compare MODE        compare mode: meta, claude, or custom (COMPARE_MODELS)
+  --repeat N            compare or suite rounds (default 1 for compare)
+  --race                run the legs of each compare round at the same time
+  --watch [SESSION]     watch a Muse session and record each finished turn
+  --retro               record finished turns from Muse session logs on disk
+  --suite, --manifest [FILE]
+                        run a prompt suite or manifest file (default file
+                        golden-prompts.json)
+  --dry-run             with --suite, list what would run and run nothing
+  --resume              with --suite, save progress beside the suite file and
+                        skip entries already completed
+  --fresh               with --resume, ignore saved progress and run again
+  --version             print the version and exit
+  -h, --help            show this help and exit
+
+serve serves the results page.`
+
 func main() { os.Exit(run(os.Args[1:])) }
 
 type cliArgs struct {
@@ -148,7 +181,7 @@ func parseArgs(argv []string) (cliArgs, string, int) {
 				args.suitePath = argv[i]
 			}
 		case "--help", "-h":
-			return args, "usage: meta-benchmark [--provider P] [--model M] [--minimal] [--timeout N] [prompt ...]\nWith no prompt, opens the prompt loop. Unported modes point at ./run-muse.", 0
+			return args, usageText, 0
 		default:
 			if strings.HasPrefix(arg, "-") && arg != "-" {
 				return args, fmt.Sprintf("meta-benchmark: error: unrecognized arguments: %s", arg), 2
