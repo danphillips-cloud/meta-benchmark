@@ -8,9 +8,11 @@ I built this for the [Meta AI Developer Hackathon](https://cerebralvalley.ai/e/m
 
 - **Time.** Where each run's time went: model, tools, approval wait, and Muse's own overhead.
 - **Cost.** In the unit you pay in: how much of your Muse plan's limits a run used, or dollars for API runs.
-- **Compare.** Meta models side by side, or Meta against Anthropic, on the same prompt.
+- **Check the work.** A run can finish cleanly and still produce the wrong answer. Manifests add reply and file checks, so repeatable suites report timing and correctness together.
+- **Compare.** Put Meta models side by side, or set Muse against Claude Code and Codex on the same prompt and compare medians across repeats.
 - **Replay and X-ray.** Watch a run back on its recorded clock, and see how the context grew call by call.
 - **Radar.** A fixed set of prompts tracked across Muse versions, so you see when an update makes things slower.
+- **One local record.** Install the single Go binary or run the stdlib Python tool. Both read and write the same run record format for the same local results page.
 
 Start with the [user guide](docs/user-guide.md) for an offline first run. Use the [glossary](docs/glossary.md) to look up a dashboard label or calculation. The [prompt gallery](docs/getting-started.md) has five tasks you can try, and the [Codex guide](docs/openai.md) covers OpenAI setup and three-way comparisons.
 
@@ -151,6 +153,11 @@ Final reply under 100 words with the controls and the check result."
 
 Compare shows medians across completed runs and a sample size for each metric. Times and output speed also show their observed ranges when available.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/compare-dark.jpg">
+  <img src="docs/images/compare-light.jpg" alt="Compare: Muse Wonder and Muse Spark on the same prompt across three rounds, with median wall time, model time, tokens, output speed and plan usage for each">
+</picture>
+
 The [getting started guide](docs/getting-started.md) has five longer one-shot app prompts, plus a frame for writing your own.
 
 ## Reading the numbers
@@ -179,6 +186,13 @@ On an API route the Cost card shows dollars, as above. The dashes are expected. 
 ### Compare and medians
 
 Medians use completed runs and count observations separately for each metric. Always read task checks alongside timing. [Compare repeated runs](docs/user-guide.md#repeat-and-compare) · [Usual and fastest](docs/glossary.md#usual-fastest-and-change)
+
+Radar lines that same prompt history up by harness version. Run the fixed prompt suite after a Muse update and the newest version gets its own column, with a wall-time change once both sides have enough measured runs.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/radar-dark.jpg">
+  <img src="docs/images/radar-light.jpg" alt="Radar: checked suite prompts grouped by model and Muse harness version, with median times per version and the change in wall time">
+</picture>
 
 ### Imported turns
 
