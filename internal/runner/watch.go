@@ -82,7 +82,7 @@ func (r *Runner) writeTurn(turn muselog.Turn, sessionID, provider, command, runI
 
 // RunWatch attaches read-only to a Muse session and records
 // its turns. It never starts, stops, or answers Muse.
-func (r *Runner) RunWatch(ctx context.Context, sessionArg string) {
+func (r *Runner) RunWatch(ctx context.Context, sessionArg string) error {
 	out := r.Out
 	if out == nil {
 		out = os.Stdout
@@ -103,27 +103,32 @@ func (r *Runner) RunWatch(ctx context.Context, sessionArg string) {
 	}
 	if path == "" {
 		fmt.Fprintln(errOut, "No Muse session log found to watch.")
-		return
+		return nil
 	}
 	if _, err := os.Stat(path); err != nil {
 		fmt.Fprintln(errOut, "No Muse session log found to watch.")
-		return
+		return nil
 	}
 	fmt.Fprintf(out, "Watching session %s read-only. Run Muse normally in another terminal. Ctrl+C stops watching.%s\n",
 		sessionID, r.UISuffix())
 	recorded := map[int]bool{}
-	sweep := func() []muselog.Record {
+	sweep := func() ([]muselog.Record, error) {
 		records := muselog.ReadRecords(path)
 		for _, turn := range muselog.SplitTurns(records) {
 			if !recorded[turn.Index] {
+				if _, err := r.RecordWatchTurn(turn, sessionID, "muse-watch", "./run-muse --watch", false); err != nil {
+					return records, err
+				}
 				recorded[turn.Index] = true
-				_, _ = r.RecordWatchTurn(turn, sessionID, "muse-watch", "./run-muse --watch", false)
 			}
 		}
-		return records
+		return records, nil
 	}
 	for {
-		records := sweep()
+		records, err := sweep()
+		if err != nil {
+			return err
+		}
 		ended := false
 		for _, e := range records {
 			if e["payload_type"] == "session.end" {
@@ -132,14 +137,16 @@ func (r *Runner) RunWatch(ctx context.Context, sessionArg string) {
 		}
 		if ended {
 			fmt.Fprintln(out, "Session ended.")
-			return
+			return nil
 		}
 		select {
 		case <-ctx.Done():
 			// Only turns closed since the last poll can land here.
-			sweep()
+			if _, err := sweep(); err != nil {
+				return err
+			}
 			fmt.Fprintln(out, "\nStopped watching.")
-			return
+			return nil
 		case <-time.After(time.Second):
 		}
 	}
@@ -294,7 +301,7 @@ func ListSessionLogs() []string {
 
 // RunRetro records finished turns from every Muse session
 // log on disk. Read-only on the logs.
-func (r *Runner) RunRetro() {
+func (r *Runner) RunRetro() error {
 	out := r.Out
 	if out == nil {
 		out = os.Stdout
@@ -302,7 +309,7 @@ func (r *Runner) RunRetro() {
 	files := ListSessionLogs()
 	if len(files) == 0 {
 		fmt.Fprintln(out, "No Muse session logs found.")
-		return
+		return nil
 	}
 	type sessionInfo struct {
 		first     int64
@@ -346,38 +353,47 @@ func (r *Runner) RunRetro() {
 	for _, repair := range repairs {
 		runID, _ := repair.Entry["run_id"].(string)
 		runDir := filepath.Join(r.DataDir, runID)
-		_ = os.MkdirAll(runDir, 0o755)
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			return err
+		}
 		provider, _ := repair.Entry["provider"].(string)
 		command, _ := repair.Entry["command"].(string)
 		if command == "" {
 			command = "./run-muse --retro"
 		}
 		sid, _ := repair.Entry["session_id"].(string)
-		_, _ = r.writeTurn(repair.Turn, sid, provider, command, runID, runDir)
+		if _, err := r.writeTurn(repair.Turn, sid, provider, command, runID, runDir); err != nil {
+			return err
+		}
 	}
 	if len(repairs) > 0 {
 		fmt.Fprintf(out, "Repaired %d earlier turn(s) that had no recorded outcome.\n", len(repairs))
 	}
 	plan := RetroPlan(entries, bySession)
-	planned := map[string]int{}
-	for _, p := range plan {
-		planned[p.SessionID]++
-	}
 	candidates := 0
 	for _, s := range sessions {
 		candidates += len(s.turns)
 	}
+	// Count only writes that landed. The first write error stops
+	// the import instead of printing a cheerful planned total.
+	landed := map[string]int{}
+	imported := 0
+	for _, p := range plan {
+		if _, err := r.RecordWatchTurn(p.Turn, p.SessionID, "muse-retro", "./run-muse --retro", true); err != nil {
+			return err
+		}
+		landed[p.SessionID]++
+		imported++
+	}
 	for _, s := range sessions {
-		if imported := planned[s.sessionID]; imported > 0 {
+		if n := landed[s.sessionID]; n > 0 {
 			fmt.Fprintf(out, "session %s: imported %d turn(s), skipped %d\n",
-				s.sessionID, imported, len(s.turns)-imported)
+				s.sessionID, n, len(s.turns)-n)
 		}
 	}
-	for _, p := range plan {
-		_, _ = r.RecordWatchTurn(p.Turn, p.SessionID, "muse-retro", "./run-muse --retro", true)
-	}
 	fmt.Fprintf(out, "Retro done. Imported %d turn(s) from %d session(s). Skipped %d turn(s) already recorded.%s\n",
-		len(plan), len(planned), candidates-len(plan), r.UISuffix())
+		imported, len(landed), candidates-imported, r.UISuffix())
+	return nil
 }
 
 func recordTS(e muselog.Record) (int64, bool) {

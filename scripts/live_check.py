@@ -764,8 +764,15 @@ class Harness:
         if not pidfile.is_file():
             return None
         try:
-            pid = int(pidfile.read_text().strip())
-        except ValueError:
+            record = json.loads(pidfile.read_text())
+            pid = record["pid"]
+        except (ValueError, KeyError, TypeError):
+            return None
+        if isinstance(pid, bool) or not isinstance(pid, int):
+            return None
+        # The identity parts must be there too. The exact binary
+        # check below stays the proof this harness relies on.
+        if not record.get("started") or not record.get("command"):
             return None
         if pid <= 1:
             return None

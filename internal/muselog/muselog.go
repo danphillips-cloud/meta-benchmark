@@ -262,8 +262,15 @@ func walkSessionLogs(fn func(path string, d fs.DirEntry) bool) {
 }
 
 // SessionLogPath finds **/<sessionID>/session.jsonl.
+// ValidID reports the id shape delete accepts. It carries no
+// path separators, so an id from a shared or restored runs
+// folder can't steer a read elsewhere.
+var idPattern = regexp.MustCompile(`^[0-9A-Za-z-]+$`)
+
+func ValidID(id string) bool { return idPattern.MatchString(id) }
+
 func SessionLogPath(sessionID string) (string, bool) {
-	if sessionID == "" {
+	if !ValidID(sessionID) {
 		return "", false
 	}
 	found := ""
@@ -944,6 +951,29 @@ func TurnOutcome(records []Record) string {
 		return "unknown"
 	}
 	return "unknown"
+}
+
+// TurnRecords returns the records of one turn by its stored
+// turn_index. The index counts every user_intent.accepted
+// record, the way SplitTurns numbers turns, including turns it
+// skips. The bool is false when the turn can't be found, so
+// callers must not fall back to the whole session.
+func TurnRecords(records []Record, turnIndex int) ([]Record, bool) {
+	var starts []int
+	for i, e := range records {
+		if payloadType(e) == "runtime.user_intent.accepted" {
+			starts = append(starts, i)
+		}
+	}
+	if turnIndex < 1 || turnIndex > len(starts) {
+		return nil, false
+	}
+	start := starts[turnIndex-1]
+	stop := len(records)
+	if turnIndex < len(starts) {
+		stop = starts[turnIndex]
+	}
+	return records[start:stop], true
 }
 
 // SplitTurns returns finished interactive turns, segmented on

@@ -139,10 +139,10 @@ func TestTurnBoundariesAndSplitExcludeThinkTime(t *testing.T) {
 		t.Errorf("turn 1 wall = %d", turns[0].WallMS)
 	}
 	checkSplit(t, turns[0].Split, f64(5000), f64(1500), f64(500), f64(300))
-	if turns[1].WallMS != 5200 {
+	if turns[1].WallMS != 5800 {
 		t.Errorf("turn 2 wall = %d", turns[1].WallMS)
 	}
-	checkSplit(t, turns[1].Split, f64(5000), f64(0), f64(0), f64(200))
+	checkSplit(t, turns[1].Split, f64(5000), f64(500), f64(0), f64(300))
 	if turns[0].Version == nil || *turns[0].Version != "0.0.0-test" {
 		t.Errorf("version = %v", turns[0].Version)
 	}
@@ -186,7 +186,7 @@ func TestCallStartedBeforeTurnMakesModelTimeUnknown(t *testing.T) {
 	}
 	// Turn 2 opens at 60.1 s. Its call lands at 65.3 s. At 9 s
 	// long it started at 56.3 s, inside turn 1.
-	payload, _ := asMap(recs[10]["payload"])
+	payload, _ := asMap(recs[17]["payload"])
 	event, _ := asMap(payload["event"])
 	event["duration_ms"] = json.Number("9000")
 	turns = SplitTurns(recs)
@@ -231,7 +231,7 @@ func TestLiveStateFromLog(t *testing.T) {
 	}{
 		{[]Record{}, "idle", nil},
 		{turns[:3], "model call running", nil},
-		{turns[:5], "tool running", f64str("FakeTool")},
+		{turns[:9], "tool running", f64str("FakeTool")},
 		{turns, "ended", nil},
 		{records(t, "session-approval.jsonl"), "waiting for approval", f64str("FakeTool")},
 	}
@@ -280,7 +280,7 @@ func TestInputTraces(t *testing.T) {
 	if v, _ := anyNum(traces[1].Lanes[2].LaneCount); v != 3 {
 		t.Errorf("lane count = %v", traces[1].Lanes[2].LaneCount)
 	}
-	if got := InputTraces(records(t, "session-turns.jsonl")); len(got) != 0 {
+	if got := InputTraces(records(t, "session-approval.jsonl")); len(got) != 0 {
 		t.Errorf("absent traces must be empty, got %v", got)
 	}
 	if got := InputTraces(nil); len(got) != 0 {
@@ -293,15 +293,16 @@ func TestToolIntervalsNamedNestedAndTimed(t *testing.T) {
 	if len(out.UnclosedTools) != 0 || len(out.UnclosedApprovals) != 0 {
 		t.Fatalf("unclosed = %v/%v", out.UnclosedTools, out.UnclosedApprovals)
 	}
-	if len(out.Intervals) != 2 {
+	if len(out.Intervals) != 3 {
 		t.Fatalf("intervals = %d", len(out.Intervals))
 	}
 	var tool, appr *Interval
 	for i := range out.Intervals {
-		switch out.Intervals[i].Kind {
-		case "tool":
+		switch {
+		case out.Intervals[i].Kind == "tool" && tool == nil:
 			tool = &out.Intervals[i]
-		case "approval":
+		case out.Intervals[i].Kind == "tool":
+		case out.Intervals[i].Kind == "approval":
 			appr = &out.Intervals[i]
 		}
 	}
@@ -355,11 +356,12 @@ func TestRetryParsingAndNoRetryCase(t *testing.T) {
 	if calls[1].Retries != 0 || calls[1].StalledMS != nil {
 		t.Errorf("clean call = %+v", calls[1])
 	}
-	for _, c := range CallsFromRecords(records(t, "session-turns.jsonl")) {
-		if c.Retries != 0 || c.StalledMS != nil {
-			t.Errorf("turns call carries retry data: %+v", c)
-		}
+	// The turns fixture retries in turn 1 only.
+	turnCalls := CallsFromRecords(records(t, "session-turns.jsonl"))
+	if len(turnCalls) != 2 || turnCalls[0].Retries != 1 || turnCalls[1].Retries != 0 || turnCalls[1].StalledMS != nil {
+		t.Errorf("turn calls = %+v", turnCalls)
 	}
+	eqI(t, "turn 1 stalled", turnCalls[0].StalledMS, 1000)
 	recs := records(t, "session-retry.jsonl")
 	state := LiveState(recs[:4])
 	if state.State != "retrying connection" || state.Tool != nil ||

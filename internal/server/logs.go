@@ -66,8 +66,39 @@ func clone(m runMap) runMap {
 	return out
 }
 
-func validRunID(id string) bool {
-	return id != "" && !strings.ContainsAny(id, "/\\") && id != "." && id != ".."
+// Reads use the same id shape delete accepts, so an index
+// entry can't point the page at files elsewhere.
+func validRunID(id string) bool { return runIDPattern.MatchString(id) }
+
+// scopedRecords returns the log records that belong to this
+// run. A watch or retro run is one turn of a longer session, so
+// its retries, tools, traces and split come from its turn segment
+// alone. A turn that can't be found gets no log merge at all.
+func scopedRecords(run runMap, records []muselog.Record, has bool) ([]muselog.Record, bool) {
+	if !has {
+		return nil, false
+	}
+	if p := getStr(run, "provider"); p == "muse-retro" || p == "muse-watch" {
+		index, ok := turnIndex(run)
+		if !ok {
+			return nil, false
+		}
+		return muselog.TurnRecords(records, index)
+	}
+	return records, true
+}
+
+func turnIndex(run runMap) (int, bool) {
+	switch n := run["turn_index"].(type) {
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	}
+	return 0, false
 }
 
 func joinRunFile(dataDir, runID, name string) string {
@@ -232,7 +263,7 @@ func (s *Server) loadRuns() []runMap {
 	for _, r := range fixed {
 		if getStr(r, "status") == "running" && getStr(r, "session_id") != "" &&
 			getStr(r, "provider") != "codex" {
-			if live, _ := s.liveCalls(getStr(r, "session_id")); len(live) > 0 {
+			if live, _ := s.liveCalls(getStr(r, "session_id"), r); len(live) > 0 {
 				r = clone(r)
 				maps := make([]runMap, 0, len(live))
 				for _, c := range live {
@@ -430,6 +461,7 @@ func (s *Server) runSplit(run runMap, records []muselog.Record, hasRecords bool)
 			return empty()
 		}
 		records, hasRecords = s.logRecords(path)
+		records, hasRecords = scopedRecords(run, records, hasRecords)
 		if !hasRecords {
 			return empty()
 		}
@@ -497,7 +529,7 @@ func (s *Server) ReadLogs(runID string) map[string]any {
 	var claudeTimeline []runMap
 	if getStr(selected, "status") == "running" && getStr(selected, "session_id") != "" &&
 		getStr(selected, "provider") != "codex" {
-		live, timeline := s.liveCalls(getStr(selected, "session_id"))
+		live, timeline := s.liveCalls(getStr(selected, "session_id"), selected)
 		liveTimeline = museTimelineToMaps(timeline)
 		if len(live) > 0 {
 			maps := make([]runMap, 0, len(live))
@@ -543,6 +575,7 @@ func (s *Server) ReadLogs(runID string) map[string]any {
 				// Python would hold an empty record list here.
 				selectedRecords, hasRecords = []muselog.Record{}, true
 			}
+			selectedRecords, hasRecords = scopedRecords(selected, selectedRecords, hasRecords)
 		}
 	}
 

@@ -134,6 +134,10 @@ func RunProcess(ctx context.Context, argv []string, cwd string, env []string,
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// A detached descendant holding stdout must not defeat the
+	// timeout. The leader's exit is the end, with a short grace
+	// for its output to drain.
+	cmd.WaitDelay = time.Second
 	cmd.Stderr = errFile
 	writer := &lineWriter{sink: sink, file: outFile, started: started}
 	cmd.Stdout = writer
@@ -158,16 +162,33 @@ func RunProcess(ctx context.Context, argv []string, cwd string, env []string,
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
+	// reapGroup leaves nothing in the leader's group writing
+	// files or holding the pipe once the leader exits. A clean
+	// exit gets SIGTERM first. The stop path already sent it.
+	reapGroup := func() {
+		if syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) != nil {
+			return
+		}
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			if syscall.Kill(-cmd.Process.Pid, 0) != nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	stop := func() int {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		var waitErr error
 		select {
-		case waitErr := <-done:
-			return exitCodeOf(cmd, waitErr)
+		case waitErr = <-done:
 		case <-time.After(10 * time.Second):
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			waitErr := <-done
-			return exitCodeOf(cmd, waitErr)
+			waitErr = <-done
 		}
+		reapGroup()
+		return exitCodeOf(cmd, waitErr)
 	}
 
 	result := ProcResult{}
@@ -205,6 +226,7 @@ loop:
 		}
 	}
 	result.WallMS = pyRoundMS(time.Since(started))
+	reapGroup()
 	result.ExitCode = exitCode
 	writer.flushRemainder()
 	result.Lines = sink.snapshot()

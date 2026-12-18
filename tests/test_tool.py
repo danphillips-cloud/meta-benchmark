@@ -699,9 +699,16 @@ class DeleteAppendRaceTest(unittest.TestCase):
                              + json.dumps(keep) + "\n")
             child_script = Path(td) / "append_child.py"
             child_script.write_text(
+                # Hide .env before anything else, exactly as load()
+                # does. Importing the launcher must never read local
+                # credentials, even in this child process.
+                "from pathlib import Path\n"
+                "_orig_is_file = Path.is_file\n"
+                "Path.is_file = lambda p: False if p.name == '.env' "
+                "else _orig_is_file(p)\n"
                 "import importlib.util, sys\n"
                 "from importlib.machinery import SourceFileLoader\n"
-                "from pathlib import Path\n"
+                "assert not Path(sys.argv[1], '.env').is_file()\n"
                 "root, runs = Path(sys.argv[1]), Path(sys.argv[2])\n"
                 "spec = importlib.util.spec_from_loader(\n"
                 "    'run_muse', SourceFileLoader('run_muse',\n"
@@ -3096,10 +3103,10 @@ class VisibilityTest(unittest.TestCase):
         self.assertEqual(turns[0]["split"], {
             "model_ms": 5000, "tool_ms": 1500,
             "approval_ms": 500, "muse_ms": 300})
-        self.assertEqual(turns[1]["wall_ms"], 5200)
+        self.assertEqual(turns[1]["wall_ms"], 5800)
         self.assertEqual(turns[1]["split"], {
-            "model_ms": 5000, "tool_ms": 0,
-            "approval_ms": 0, "muse_ms": 200})
+            "model_ms": 5000, "tool_ms": 500,
+            "approval_ms": 0, "muse_ms": 300})
         self.assertEqual(turns[0]["version"], "0.0.0-test")
 
     def test_missing_duration_makes_turn_model_and_muse_none(self):
@@ -3134,7 +3141,7 @@ class VisibilityTest(unittest.TestCase):
                          [0, 0])
         # Turn 2 opens at 60.1 s. Its call lands at 65.3 s. At 9 s
         # long it started at 56.3 s, inside turn 1.
-        records[10]["payload"]["event"]["duration_ms"] = 9000
+        records[17]["payload"]["event"]["duration_ms"] = 9000
         turns = run_muse.muse_log.split_turns(records)
         self.assertEqual(turns[1]["calls_started_before_turn"], 1)
         self.assertIsNone(turns[1]["split"]["model_ms"])
@@ -3181,7 +3188,7 @@ class VisibilityTest(unittest.TestCase):
                          {"state": "idle", "tool": None})
         self.assertEqual(log.live_state(turns[:3]),
                          {"state": "model call running", "tool": None})
-        self.assertEqual(log.live_state(turns[:5]),
+        self.assertEqual(log.live_state(turns[:9]),
                          {"state": "tool running", "tool": "FakeTool"})
         self.assertEqual(log.live_state(turns),
                          {"state": "ended", "tool": None})
@@ -3208,7 +3215,7 @@ class VisibilityTest(unittest.TestCase):
 
     def test_input_traces_absent_means_empty_never_invented(self):
         self.assertEqual(run_muse.muse_log.input_traces(
-            self._records("session-turns.jsonl")), [])
+            self._records("session-approval.jsonl")), [])
         self.assertEqual(run_muse.muse_log.input_traces([]), [])
 
     def test_server_metrics_banner_skips_echo(self):
@@ -3275,8 +3282,8 @@ class VisibilityTest(unittest.TestCase):
             self._records("session-turns.jsonl"))
         self.assertEqual(out["unclosed_tools"], [])
         self.assertEqual(out["unclosed_approvals"], [])
-        self.assertEqual(len(out["intervals"]), 2)
-        tool = next(i for i in out["intervals"] if i["kind"] == "tool")
+        self.assertEqual(len(out["intervals"]), 3)
+        tool = next(i for i in out["intervals"] if i["name"] == "FakeTool" and i["kind"] == "tool")
         appr = next(i for i in out["intervals"]
                     if i["kind"] == "approval")
         # Turn fixture: tool 5.3s -> 7.3s mark, approval nested
@@ -3336,7 +3343,7 @@ class VisibilityTest(unittest.TestCase):
                 else:
                     os.environ["MUSE_SESSIONS_DIR"] = old_env
             kinds = sorted(i["kind"] for i in data["intervals"]["intervals"])
-            self.assertEqual(kinds, ["approval", "tool"])
+            self.assertEqual(kinds, ["approval", "tool", "tool"])
 
     def test_watch_callback_stops_run_at_once(self):
         with tempfile.TemporaryDirectory() as td:
@@ -3399,9 +3406,10 @@ class VisibilityTest(unittest.TestCase):
         # A call with no retry carries no retry data at all.
         self.assertEqual(calls[1]["retries"], 0)
         self.assertIsNone(calls[1]["stalled_ms"])
-        clean = log.calls_from_records(self._records("session-turns.jsonl"))
-        self.assertTrue(all(c["retries"] == 0 and c["stalled_ms"] is None
-                            for c in clean))
+        # The turns fixture retries in turn 1 only.
+        turn_calls = log.calls_from_records(self._records("session-turns.jsonl"))
+        self.assertEqual([(c["retries"], c["stalled_ms"]) for c in turn_calls],
+                         [(1, 1000), (0, None)])
         # Live: mid-retry reads as retrying, not model running.
         recs = self._records("session-retry.jsonl")
         self.assertEqual(log.live_state(recs[:4]), {
@@ -3648,12 +3656,12 @@ class RetroTest(unittest.TestCase):
     def _add_turn_one_outcome(self, sess_root, sid, outcome):
         """Add an explicit outcome record at the end of turn 1.
 
-        Records sort by sequence. Turn 2 starts at sequence 10 in
-        session-turns.jsonl, so 9.5 lands last in turn 1."""
+        Records sort by sequence. Turn 2 starts at sequence 14 in
+        session-turns.jsonl, so 13.5 lands last in turn 1."""
         log = sess_root / sid / "session.jsonl"
         with log.open("a") as f:
             f.write(json.dumps({
-                "sequence": 9.5, "recorded_at": 1700000007400000,
+                "sequence": 13.5, "recorded_at": 1700000007400000,
                 "payload_type": "runtime.session",
                 "payload": {"event": {"kind": "terminal",
                                       "terminal": outcome}}}) + "\n")
@@ -3766,7 +3774,7 @@ class HarnessVersionTest(unittest.TestCase):
         run_muse._harness_version_cache.clear()
 
     def _fake_run(self, stdout, returncode=0):
-        def fake(cmd, capture_output=True, text=True, timeout=None):
+        def fake(cmd, capture_output=True, text=True, timeout=None, env=None):
             fake.calls.append(list(cmd))
             result = mock.Mock()
             result.stdout = stdout
@@ -3808,7 +3816,12 @@ class HarnessVersionTest(unittest.TestCase):
                          "plan usage")
         self.assertEqual(label("echo", None), "bills nothing")
         self.assertEqual(label("anthropic", "muse-wonder-1.0"),
-                         "priced at Meta list")
+                         "priced at Meta list if usage is complete")
+        # Claude Code's reported figure wins for a Claude model,
+        # your rates included.
+        self.assertEqual(label("claude-code", "claude-sonnet-5-5",
+                               {"*": {"input": 1, "output": 1}}),
+                         "cost reported by Claude Code")
         self.assertEqual(label("anthropic", "muse-wonder-1.0",
                                {"muse-wonder-1.0": {"input": 1, "output": 1}}),
                          "priced at your rates")
@@ -4073,6 +4086,14 @@ class DeleteBodyLengthTest(unittest.TestCase):
             self.assertEqual(post("abc"), 400)
             self.assertEqual(post("-1"), 400)
             self.assertEqual(post(str(server.MAX_BODY + 1)), 400)
+            # A wrong-shaped body gets an answer, not a dropped socket.
+            conn = http.client.HTTPConnection("127.0.0.1", server.PORT, timeout=5)
+            conn.request("POST", "/api/delete", body="[]",
+                         headers={"Host": f"127.0.0.1:{server.PORT}"})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 400)
+            self.assertFalse(json.loads(resp.read())["ok"])
+            conn.close()
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -4105,8 +4126,10 @@ class UiServerProcessTest(unittest.TestCase):
             if cmd and cmd[0] == "kill":
                 killed.append(cmd[1])
 
+        td = tempfile.mkdtemp()
         try:
-            with mock.patch.object(run_muse, "_pids_on_port",
+            with mock.patch.object(run_muse, "RUNS", Path(td)), \
+                    mock.patch.object(run_muse, "_pids_on_port",
                                    lambda port: ["4242"]), \
                     mock.patch.object(run_muse, "_pid_cmdline",
                                       lambda pid: cmdline), \
@@ -4824,6 +4847,434 @@ class PythonFloorTests(unittest.TestCase):
             src = path.read_text(encoding="utf-8")
             self.assertLess(src.index("version_info < (3, 11)"),
                             src.index("import muse_log"), path.name)
+
+
+class SafetyFixesTest(unittest.TestCase):
+    def _write(self, td, data):
+        path = Path(td) / "bench.json"
+        path.write_text(data if isinstance(data, str) else json.dumps(data))
+        return path
+
+    def test_unknown_suite_keys_and_bad_types_rejected(self):
+        prompts = [{"name": "a", "prompt": "p"}]
+        bad = [
+            {"settings": {"max_cost": 1}, "prompts": prompts},
+            {"settings": {"concurency": 8}, "prompts": prompts},
+            {"prompts": [dict(prompts[0], providerr="echo")]},
+            {"setting": {"repeat": 1}, "prompts": prompts},
+            {"prompts": [dict(prompts[0], provider="anthropicc")]},
+            {"prompts": [dict(prompts[0], provider=123)]},
+            {"prompts": [dict(prompts[0], model=456)]},
+            {"prompts": [dict(prompts[0], model="  ")]},
+            {"prompts": [dict(prompts[0], minimal="yes")]},
+            {"settings": {"pricing": {"input_per_mtok": 1,
+                                       "output_per_mtok": 2, "cached": 3}},
+             "prompts": prompts},
+            '{"prompts":[{"name":"a","prompt":"p"}],'
+            '"settings":{"max_cost_usd":NaN}}',
+            '{"prompts":[{"name":"a","prompt":"p"}],'
+            '"settings":{"max_runtime_seconds":Infinity}}',
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for data in bad:
+                with self.subTest(data=str(data)[:70]), \
+                        self.assertRaises(ValueError):
+                    run_muse.load_manifest(self._write(td, data))
+        with self.assertRaises(ValueError):
+            run_muse.resolve_model("anthropicc")
+        for raw in ('{"input_per_mtok":NaN,"output_per_mtok":1}',
+                    '{"input_per_mtok":1,"output_per_mtok":Infinity}'):
+            with self.assertRaises(ValueError):
+                run_muse.parse_pricing(raw)
+
+    def test_empty_compare_preset_errors(self):
+        with mock.patch.dict(os.environ, {"COMPARE_META": " ,, "}):
+            with self.assertRaises(ValueError):
+                run_muse.compare_models_for("meta")
+            with self.assertRaises(ValueError):
+                run_muse.run_compare("hi", "meta", False, None, 1)
+            self.assertIn("has no models", run_muse.handle_command(
+                "/mode meta", {"mode": "single"})["text"])
+        with mock.patch.dict(os.environ, {"COMPARE_META": "anthropicc:x"}), \
+                self.assertRaises(ValueError):
+            run_muse.compare_models_for("meta")
+
+    def test_budgeted_run_with_no_counted_cost_warns(self):
+        import contextlib
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(td, {
+                "settings": {"max_cost_usd": 1, "repeat": 1},
+                "prompts": [{"name": "a", "prompt": "pa",
+                             "provider": "claude-code",
+                             "model": "muse-wonder-1.0"}]})
+            fake = lambda p, **k: {"status": "completed", "wall_ms": 1,
+                                   "model": "muse-wonder-1.0",
+                                   "cost_usd": 100, "cost_source": "reported"}
+            out = io.StringIO()
+            with mock.patch.object(run_muse, "run_prompt", fake), \
+                    mock.patch.object(run_muse, "RUNS", Path(td) / "runs"), \
+                    mock.patch.object(run_muse, "harness_version",
+                                      lambda p: None), \
+                    mock.patch.object(run_muse, "env_pricing", lambda: {}), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(run_muse.run_suite(path), 0)
+        self.assertIn("a#1 finished with no counted cost", out.getvalue())
+
+    def test_lsof_listeners_only_and_is_ours_is_exact(self):
+        seen = []
+        def fake_run(cmd, **kwargs):
+            seen.append(cmd)
+            return mock.Mock(stdout="111\n")
+        with mock.patch.object(run_muse.shutil, "which",
+                               lambda n: "/usr/sbin/lsof" if n == "lsof" else None), \
+                mock.patch.object(run_muse.subprocess, "run", fake_run):
+            self.assertEqual(run_muse._pids_on_port(9999), ["111"])
+        self.assertIn("-sTCP:LISTEN", seen[0])
+        root = str(run_muse.ROOT)
+        self.assertTrue(run_muse._is_our_server(
+            f"python3 {root}/lib/server.py", "/elsewhere"))
+        self.assertTrue(run_muse._is_our_server(
+            "python3 lib/server.py", root))
+        self.assertFalse(run_muse._is_our_server(
+            "python3 server.py", root))
+        self.assertFalse(run_muse._is_our_server(
+            f"python3 {root}-old/lib/server.py", root))
+
+    def test_version_probe_gets_clean_env(self):
+        seen = {}
+        def fake_run(cmd, **kwargs):
+            seen.update(kwargs)
+            return mock.Mock(returncode=0, stdout="Muse 1\n")
+        run_muse._harness_version_cache.clear()
+        try:
+            with mock.patch.dict(os.environ,
+                                 {"ANTHROPIC_AUTH_TOKEN": "test-not-a-key",
+                                  "CLAUDE_CODE_OAUTH_TOKEN": "test-not-a-key",
+                                  "ANTHROPIC_API_KEY": "test-not-a-key"}), \
+                    mock.patch.object(run_muse.subprocess, "run", fake_run):
+                self.assertEqual(run_muse.harness_version("meta"), "Muse 1")
+                for key in run_muse.STRIP_ENV:
+                    self.assertNotIn(key, seen["env"])
+        finally:
+            run_muse._harness_version_cache.clear()
+
+    def test_max_tokens_and_timeout_fail_before_any_row(self):
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(run_muse, "RUNS", Path(td) / "runs"):
+            with mock.patch.dict(os.environ,
+                                 {"ANTHROPIC_MAX_TOKENS": "abc"}), \
+                    self.assertRaises(ValueError):
+                run_muse.run_prompt("hi", provider="anthropic",
+                                    model="claude-x")
+            with self.assertRaises(ValueError):
+                run_muse.run_prompt("hi", provider="echo", timeout=0)
+            self.assertFalse((Path(td) / "runs" / "index.jsonl").exists())
+
+    def test_leftover_process_group_is_killed(self):
+        import time
+        scripts = {
+            "clean": "import os,signal,sys,time\npid=os.fork()\n"
+                     "if pid==0:\n signal.signal(signal.SIGTERM,signal.SIG_IGN)\n"
+                     " open(sys.argv[1],'w').write(str(os.getpid()))\n time.sleep(30)\n"
+                     "print('hi',flush=True)\n",
+            "timeout": "import os,signal,sys,time\npid=os.fork()\n"
+                       "if pid==0:\n signal.signal(signal.SIGTERM,signal.SIG_IGN)\n"
+                       " open(sys.argv[1],'w').write(str(os.getpid()))\n time.sleep(30)\n"
+                       "time.sleep(30)\n",
+        }
+        for name, script in scripts.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
+                prog, pid_path = Path(td) / "child.py", Path(td) / "pid"
+                prog.write_text(script)
+                started = time.monotonic()
+                result = run_muse.run_process(
+                    [sys.executable, str(prog), str(pid_path)], Path(td),
+                    dict(os.environ), Path(td) / "out.log",
+                    timeout=1 if name == "timeout" else 10)
+                self.assertLess(time.monotonic() - started, 8)
+                if name == "timeout":
+                    self.assertTrue(result["timed_out"])
+                pid = int(pid_path.read_text())
+                for _ in range(50):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.02)
+                else:
+                    os.kill(pid, 9)
+                    self.fail(f"leftover process {pid} is still alive")
+
+    def test_watcher_raising_still_stops_the_harness(self):
+        with tempfile.TemporaryDirectory() as td:
+            pid_path = Path(td) / "pid"
+            script = (f"import os,time; open({str(pid_path)!r},'w')"
+                      ".write(str(os.getpid())); time.sleep(30)")
+            with self.assertRaises(RuntimeError):
+                run_muse.run_process(
+                    [sys.executable, "-c", script], Path(td),
+                    dict(os.environ), Path(td) / "out.log", timeout=10,
+                    watch=lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+            pid = int(pid_path.read_text())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+
+class TurnScopeTest(unittest.TestCase):
+    """Watch and retro runs hold one turn, never the whole session."""
+
+    def _data(self, td, extra_lines=(), log_extra=""):
+        runs = Path(td) / "muse-runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        sess = Path(td) / "sessions" / "fake-turns"
+        sess.mkdir(parents=True, exist_ok=True)
+        (sess / "session.jsonl").write_text(
+            (HERE / "fixtures" / "session-turns.jsonl").read_text() + log_extra)
+        def run(run_id, turn, wall, provider="muse-retro", **over):
+            entry = {"run_id": run_id, "at": "2026-01-01T00:00:00+00:00",
+                     "prompt": "fake", "model": "fake-model-1",
+                     "provider": provider, "session_id": "fake-turns",
+                     "turn_index": turn, "outcome_recorded": True,
+                     "context_mode": "interactive", "status": "completed",
+                     "wall_ms": wall, "exit_code": None, "reply": "ok",
+                     "calls": [{"duration_ms": 5000, "input_tokens": 100,
+                                "output_tokens": 10, "retries": 0,
+                                "stalled_ms": None}],
+                     "metrics_unavailable": False, "error": None}
+            entry.update(over)
+            return entry
+        entries = [run("turn-one", 1, 7300), run("turn-two", 2, 5800),
+                   run("turn-missing", 3, 5800), run("turn-none", None, 5800)]
+        (runs / "index.jsonl").write_text(
+            "".join(line + "\n" for line in extra_lines)
+            + "".join(json.dumps(e) + "\n" for e in entries))
+        return runs
+
+    def _read(self, td, run_id, **kw):
+        runs = self._data(td, **kw)
+        with mock.patch.object(server, "INDEX", runs / "index.jsonl"), \
+                mock.patch.dict(os.environ,
+                                {"MUSE_SESSIONS_DIR": str(Path(td) / "sessions")}):
+            server._SESSION_LOG_CACHE.clear()
+            server._LOG_RECORDS_CACHE.clear()
+            try:
+                return server.read_logs(run_id)
+            finally:
+                server._SESSION_LOG_CACHE.clear()
+                server._LOG_RECORDS_CACHE.clear()
+
+    def test_each_turn_keeps_its_own_retry_tools_traces_and_split(self):
+        with tempfile.TemporaryDirectory() as td:
+            one = self._read(td, "turn-one")
+            two = self._read(td, "turn-two")
+        # Stored calls carry no retry data, so these came from the log.
+        self.assertEqual((one["events"][0]["retries"],
+                          one["events"][0]["stalled_ms"]), (1, 1000))
+        self.assertEqual((two["events"][0]["retries"],
+                          two["events"][0]["stalled_ms"]), (0, None))
+        self.assertEqual([t["total_bytes"] for t in one["xray"]], [1000])
+        self.assertEqual([t["total_bytes"] for t in two["xray"]], [2000])
+        self.assertEqual([i["name"] for i in one["intervals"]["intervals"]],
+                         ["FakeTool", "FakeTool"])
+        self.assertEqual([i["name"] for i in two["intervals"]["intervals"]],
+                         ["TurnTwoTool"])
+        self.assertEqual(one["time_split"]["tool_ms"], 1500)
+        self.assertEqual(two["time_split"], {"model_ms": 5000, "tool_ms": 500,
+                                             "approval_ms": 0, "muse_ms": 300})
+
+    def test_unfindable_turn_gets_no_log_merge(self):
+        with tempfile.TemporaryDirectory() as td:
+            for run_id in ("turn-missing", "turn-none"):
+                data = self._read(td, run_id)
+                self.assertEqual(data["xray"], [], run_id)
+                self.assertEqual(data["intervals"]["intervals"], [], run_id)
+                self.assertIsNone(data["time_split"]["tool_ms"], run_id)
+                self.assertEqual(data["events"][0]["retries"], 0, run_id)
+
+    def test_wrong_shaped_lines_do_not_blank_the_page(self):
+        bad_log = ('123\n[]\n"x"\nnull\n'
+                   '{"sequence": "x", "recorded_at": "x",'
+                   ' "payload_type": "runtime.session", "payload": "x"}\n'
+                   '{"sequence": 99, "recorded_at": 99999999999999999999,'
+                   ' "payload_type": "runtime.session",'
+                   ' "payload": {"event": "x"}}\n')
+        with tempfile.TemporaryDirectory() as td:
+            data = self._read(td, "turn-two",
+                              extra_lines=("123", "[]", '"x"', "null",
+                                           '{"run_id": "bad-calls", "calls": "x"}'),
+                              log_extra=bad_log)
+            self.assertEqual(data["selected"], "turn-two")
+            self.assertEqual([t["total_bytes"] for t in data["xray"]], [2000])
+            # Delete keeps wrong-shaped index lines instead of raising.
+            with mock.patch.object(server, "INDEX",
+                                   Path(td) / "muse-runs" / "index.jsonl"):
+                self.assertEqual(server.delete_run("turn-one"), (True, None))
+            kept = (Path(td) / "muse-runs" / "index.jsonl").read_text()
+            self.assertIn("123", kept)
+        live = claude_stream.live_from_lines(
+            ["123", "[]", '{"type": "assistant", "message": "x"}'])
+        self.assertEqual(len(live["calls"]), 1)
+
+    def test_read_paths_reject_ids_delete_would_reject(self):
+        with tempfile.TemporaryDirectory() as td:
+            outside = Path(td) / "outside"
+            outside.mkdir()
+            (outside / "report.json").write_text(json.dumps(
+                {"timeline": [{"operation": "secret-step"}]}))
+            sess = Path(td) / "sessions" / "real-session"
+            sess.mkdir(parents=True)
+            (sess / "session.jsonl").write_text(
+                (HERE / "fixtures" / "session-turns.jsonl").read_text())
+            runs = Path(td) / "muse-runs"
+            runs.mkdir()
+            entry = {"run_id": "../outside", "provider": "meta",
+                     "session_id": "*", "status": "completed",
+                     "wall_ms": 1, "calls": [], "error": None,
+                     "exit_code": 0}
+            (runs / "index.jsonl").write_text(json.dumps(entry) + "\n")
+            with mock.patch.object(server, "INDEX", runs / "index.jsonl"), \
+                    mock.patch.dict(os.environ,
+                                    {"MUSE_SESSIONS_DIR": str(Path(td) / "sessions")}):
+                server._SESSION_LOG_CACHE.clear()
+                data = server.read_logs("../outside")
+            self.assertEqual(data["timeline"], [])
+            self.assertEqual(data["xray"], [])
+            log = run_muse.muse_log
+            with mock.patch.dict(os.environ,
+                                 {"MUSE_SESSIONS_DIR": str(Path(td) / "sessions")}):
+                for bad in ("*", "../outside", "a/b", "a.b", "a_b", "", None, 3):
+                    self.assertIsNone(log.session_log_path(bad), bad)
+                self.assertIsNotNone(log.session_log_path("real-session"))
+
+
+class SharedPidfileTest(unittest.TestCase):
+    def _record(self, td, **over):
+        record = {"pid": 4242, "port": run_muse.PORT, "version": 79,
+                  "started": "t0", "command": "/bin/meta-benchmark serve"}
+        record.update(over)
+        path = Path(td) / "server.pid"
+        path.write_text(json.dumps(record))
+        return path
+
+    def test_identity_must_match_exactly(self):
+        pidfile = run_muse.pidfile
+        same = lambda pid: ("t0", "/bin/meta-benchmark serve")
+        with tempfile.TemporaryDirectory() as td:
+            path = self._record(td)
+            self.assertEqual(
+                pidfile.verified(path, run_muse.PORT, 79, same), 4242)
+            cases = [
+                # A reused pid, another command, and an OS that
+                # won't say all leave the process alone.
+                (path, run_muse.PORT, 79,
+                 lambda pid: ("t1", "/bin/meta-benchmark serve")),
+                (path, run_muse.PORT, 79, lambda pid: ("t0", "sleep 60")),
+                (path, run_muse.PORT, 79, lambda pid: ("", "")),
+                (path, run_muse.PORT + 1, 79, same),
+                (path, run_muse.PORT, 78, same),
+                (path, run_muse.PORT, None, same),
+            ]
+            for args in cases:
+                self.assertIsNone(pidfile.verified(*args), args[1:])
+            path.write_text("4242\n")
+            self.assertIsNone(pidfile.verified(path, run_muse.PORT, 79, same))
+            # The record this process writes verifies as itself,
+            # and a preview port can't clobber it while it lives.
+            pidfile.write(path, run_muse.PORT, 80)
+            self.assertEqual(pidfile.verified(path, run_muse.PORT, 80),
+                             os.getpid())
+            pidfile.write(path, run_muse.PORT + 1, 80)
+            self.assertEqual(pidfile.read(path)["port"], run_muse.PORT)
+
+    def _restart(self, td, pids):
+        killed = []
+        def fake_run(cmd, **kwargs):
+            if cmd and cmd[0] == "kill":
+                killed.append(cmd[1])
+        try:
+            with mock.patch.object(run_muse, "RUNS", Path(td)), \
+                    mock.patch.object(run_muse, "_pids_on_port",
+                                      lambda port: pids), \
+                    mock.patch.object(run_muse, "_pid_cmdline",
+                                      lambda pid: "/bin/meta-benchmark serve"), \
+                    mock.patch.object(run_muse, "_pid_cwd",
+                                      lambda pid: "/elsewhere"), \
+                    mock.patch.object(
+                        run_muse.pidfile, "process_identity",
+                        lambda pid: ("t0", "/bin/meta-benchmark serve")), \
+                    mock.patch.object(run_muse, "start_ui", lambda: None), \
+                    mock.patch.object(run_muse, "ui_up", lambda: False), \
+                    mock.patch.object(run_muse.subprocess, "run", fake_run), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                run_muse.restart_ui(79)
+        finally:
+            run_muse._ui_blocked = False
+        return killed, err.getvalue()
+
+    def test_python_restarts_a_proven_go_server(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._record(td)
+            self.assertEqual(self._restart(td, ["4242"])[0], ["4242"])
+            # Proven, but not the process listening here.
+            killed, err = self._restart(td, ["5555"])
+            self.assertEqual(killed, [])
+            self.assertIn("can't prove it started", err)
+
+    def test_python_server_writes_the_shared_pidfile(self):
+        import shutil
+        import socket
+        import subprocess
+        import time
+        with tempfile.TemporaryDirectory() as td:
+            shutil.copytree(ROOT / "lib", Path(td) / "lib",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            proc = subprocess.Popen(
+                [sys.executable, str(Path(td) / "lib" / "server.py")],
+                env={**os.environ, "PORT": str(port)},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                path = Path(td) / "muse-runs" / "server.pid"
+                for _ in range(50):
+                    if path.is_file():
+                        break
+                    time.sleep(0.1)
+                record = json.loads(path.read_text())
+                self.assertEqual(record["pid"], proc.pid)
+                self.assertEqual(record["port"], port)
+                self.assertEqual(record["version"], server.VERSION)
+                self.assertEqual(
+                    run_muse.pidfile.verified(path, port, server.VERSION),
+                    proc.pid)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+
+class GoldenFreshnessTest(unittest.TestCase):
+    def test_committed_golden_still_matches_python(self):
+        # Go compares against api_logs.json, so a Python change
+        # nobody regenerated would leave Go testing a stale
+        # contract while both suites stay green.
+        make = load("make_golden", ROOT / "testdata" / "golden"
+                    / "make_golden.py")
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            with mock.patch.object(make, "HERE", out), \
+                    mock.patch.object(make, "RUNS", out / "runs"), \
+                    mock.patch.dict(os.environ,
+                                    {"MUSE_SESSIONS_DIR": str(out / "none")}), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                make.main()
+            golden = ROOT / "testdata" / "golden"
+            made = sorted(p.relative_to(out) for p in out.rglob("*")
+                          if p.is_file())
+            self.assertTrue(made)
+            for rel in made:
+                self.assertEqual((out / rel).read_text(),
+                                 (golden / rel).read_text(), str(rel))
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ Start with the [user guide](docs/user-guide.md) for an offline first run. Use th
 
 Python 3.11 through 3.15 on macOS or Linux, and Muse Code. CI tests 3.11 and 3.15. An older Python stops with a message. Windows works through WSL. Native Windows Python is not supported. Claude Code and Codex runs need their respective CLIs. The direct API route needs only Python and a key.
 
-Tagged releases also ship a single Go binary for macOS and Linux on arm64 and amd64. I keep the Python route until one clean Go release is out. The Go binary needs Muse Code for Muse runs. It needs no Python, Node, or Go toolchain.
+Tagged releases also ship a single Go binary for macOS and Linux on arm64 and amd64. Go releases v0.2.0 and v0.2.1 have shipped clean, and I keep the Python route only while the Go binary soaks in normal use. Python gets critical and safety fixes during the soak, and I'll remove it in a follow-up change once the soak has run its course. The Go binary needs Muse Code for Muse runs, and echo needs the Muse binary installed too, even though echo calls no model. It needs no Python, Node, or Go toolchain.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/danphillips-cloud/meta-benchmark/main/install.sh | sh

@@ -8,7 +8,6 @@ the user asks to delete. No API key is used here.
 """
 import json
 import os
-import re
 import shutil
 import stat
 import sys
@@ -26,12 +25,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 import claude_stream  # noqa: E402
 import index_lock  # noqa: E402
 import muse_log  # noqa: E402
+import pidfile  # noqa: E402
 
 HERE = Path(__file__).parent
 # The repo root: run data and the built page live there, not in lib/.
 ROOT = HERE.parent
 PORT = 8765
-VERSION = 79
+VERSION = 80
 INDEX = ROOT / "muse-runs" / "index.jsonl"
 WEB_INDEX = ROOT / "web" / "index.html"
 WEB_APP = ROOT / "web" / "app.js"
@@ -139,11 +139,36 @@ def _log_records(path):
     return records
 
 
-def live_calls(session_id):
+def _run_file(run_id, name):
+    """A file in a run's own folder, or None for a bad run id.
+
+    Reads use the same id shape delete accepts, so an index entry
+    can't point the page at report or events files elsewhere."""
+    return INDEX.parent / run_id / name if muse_log.valid_id(run_id) else None
+
+
+def _scoped_records(run, records):
+    """Log records that belong to this run, or None.
+
+    A watch or retro run is one turn of a longer session, so its
+    retries, tools, traces and split come from its turn segment
+    alone. A turn that can't be found gets no log merge at all.
+    Whole-session data would credit another turn's work here."""
+    if records is None:
+        return None
+    if (run or {}).get("provider") in ("muse-retro", "muse-watch"):
+        return muse_log.turn_records(records, run.get("turn_index"))
+    return records
+
+
+def live_calls(session_id, run=None):
     path = live_session_log(session_id)
     if not path:
         return [], []
-    return muse_log.live_calls_from_records(_log_records(path))
+    records = _scoped_records(run, _log_records(path))
+    if records is None:
+        return [], []
+    return muse_log.live_calls_from_records(records)
 
 
 _CLAUDE_LIVE_CACHE = {}
@@ -165,7 +190,9 @@ def _claude_live(run):
     if run.get("provider") != "claude-code" \
             or run.get("status") != "running" or not run.get("run_id"):
         return empty
-    events_file = INDEX.parent / str(run["run_id"]) / "events.jsonl"
+    events_file = _run_file(run.get("run_id"), "events.jsonl")
+    if events_file is None:
+        return empty
     try:
         stamp = events_file.stat()
     except OSError:
@@ -253,7 +280,9 @@ def _run_split(run, records=None):
         path = live_session_log(run["session_id"])
         if not path:
             return empty
-        records = _log_records(path)
+        records = _scoped_records(run, _log_records(path))
+        if records is None:
+            return empty
     return muse_log.time_split(records, run.get("wall_ms"), model_ms)
 
 
@@ -272,7 +301,7 @@ def _run_tokens(run, key):
     calls, the total is None. The page shows a dash, never a
     partial sum dressed up as a total."""
     totals = run.get("totals")
-    if totals:
+    if isinstance(totals, dict) and totals:
         return totals.get(key)
     values = [_call_input_tokens(run, c) if key == "input_tokens" else c.get(key)
               for c in (run.get("calls") or [])]
@@ -287,9 +316,15 @@ def load_runs():
     if INDEX.is_file():
         for line in INDEX.read_text(errors="replace").splitlines():
             try:
-                runs.append(json.loads(line))
+                entry = json.loads(line)
             except Exception:
                 continue
+            # Wrong-shaped lines are skipped like unparseable ones.
+            if isinstance(entry, dict):
+                calls = entry.get("calls")
+                entry["calls"] = [c for c in calls if isinstance(c, dict)] \
+                    if isinstance(calls, list) else []
+                runs.append(entry)
     # Keep the last entry per run_id: runs register as "running" first
     # and append their final summary when they finish.
     # A row with no run_id can't be a later copy of another row, so
@@ -302,8 +337,9 @@ def load_runs():
     # was interrupted (e.g. Ctrl+C outside the wait) and never finished.
     fixed = []
     for r in runs:
-        report_file = INDEX.parent / str(r.get("run_id")) / "report.json"
-        if r.get("status") == "running" and not report_file.is_file() \
+        report_file = _run_file(r.get("run_id"), "report.json")
+        if r.get("status") == "running" \
+                and not (report_file and report_file.is_file()) \
                 and _is_stale_running(r):
             r = dict(r)
             r["status"] = "interrupted"
@@ -317,7 +353,7 @@ def load_runs():
     for r in runs:
         if r.get("status") == "running" and r.get("session_id") \
                 and r.get("provider") != "codex":
-            live, _ = live_calls(r["session_id"])
+            live, _ = live_calls(r["session_id"], r)
             if live:
                 r = dict(r)
                 r["calls"] = live
@@ -393,7 +429,7 @@ def read_logs(run_id=None):
     claude_live = {"calls": [], "timeline": [], "live_state": None}
     if selected.get("status") == "running" and selected.get("session_id") \
             and selected.get("provider") != "codex":
-        live, live_timeline = live_calls(selected["session_id"])
+        live, live_timeline = live_calls(selected["session_id"], selected)
         if live:
             selected = dict(selected)
             selected["calls"] = live
@@ -417,7 +453,7 @@ def read_logs(run_id=None):
     if selected.get("session_id") and selected.get("provider") != "codex":
         log_path = live_session_log(selected["session_id"])
         if log_path:
-            selected_records = _log_records(log_path)
+            selected_records = _scoped_records(selected, _log_records(log_path))
     events, errors = [], []
     for call in selected.get("calls") or []:
         events.append({
@@ -452,11 +488,13 @@ def read_logs(run_id=None):
     # The index holds summaries only. The full timeline lives in the
     # selected run's own report.json and is loaded on demand.
     full = {}
-    report_file = INDEX.parent / str(selected.get("run_id")) / "report.json"
-    if selected.get("run_id") and report_file.is_file():
+    report_file = _run_file(selected.get("run_id"), "report.json")
+    if report_file and report_file.is_file():
         try:
             full = json.loads(report_file.read_text(errors="replace"))
         except Exception:
+            full = {}
+        if not isinstance(full, dict):
             full = {}
     timeline = [{
         "at": t.get("at") or selected.get("at"),
@@ -465,7 +503,9 @@ def read_logs(run_id=None):
         "wire_ms": t.get("wire_ms"),
         "ok": True,
         "error_type": None,
-    } for t in (full.get("timeline") or live_timeline)]
+    } for t in (full.get("timeline") if isinstance(full.get("timeline"), list)
+                and full.get("timeline") else live_timeline)
+     if isinstance(t, dict)]
     # Echo never calls a model, so a missing model record is expected.
     if selected.get("metrics_unavailable") \
             and selected.get("provider") != "echo":
@@ -510,7 +550,7 @@ def read_logs(run_id=None):
 
 
 def delete_run(run_id):
-    if not run_id or not re.fullmatch(r"[0-9A-Za-z-]+", run_id):
+    if not muse_log.valid_id(run_id):
         return False, "invalid run id"
     root = INDEX.parent.resolve()
     target = (root / run_id)
@@ -526,7 +566,7 @@ def delete_run(run_id):
                 except Exception:
                     kept.append(line)
                     continue
-                if entry.get("run_id") == run_id:
+                if isinstance(entry, dict) and entry.get("run_id") == run_id:
                     latest = entry
                 else:
                     kept.append(line)
@@ -623,6 +663,8 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             data = {}
+        if not isinstance(data, dict):
+            data = {}
         ok, reason = delete_run(str(data.get("run_id") or ""))
         body = json.dumps({"ok": ok, "reason": reason}).encode()
         self._send(200 if ok else 400, body, "application/json")
@@ -632,4 +674,12 @@ if __name__ == "__main__":
     _code = _use_port()
     if _code:
         sys.exit(_code)
-    HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    # Bind first. The shared pidfile then only ever names a
+    # process that really held the port, which is what lets
+    # either launcher restart this server when it goes stale.
+    _httpd = HTTPServer(("127.0.0.1", PORT), Handler)
+    pidfile.write(INDEX.parent / "server.pid", PORT, VERSION)
+    try:
+        _httpd.serve_forever()
+    finally:
+        pidfile.remove(INDEX.parent / "server.pid")

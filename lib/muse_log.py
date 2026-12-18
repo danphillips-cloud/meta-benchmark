@@ -18,11 +18,29 @@ def sessions_dir():
                 or Path.home() / ".local/share/muse/sessions")
 
 
+# The same id shape delete accepts. It carries no glob
+# metacharacters and no path separators, so an id from a shared
+# or restored runs folder can't steer a read elsewhere.
+ID_PATTERN = re.compile(r"[0-9A-Za-z-]+")
+
+
+def valid_id(value):
+    return isinstance(value, str) and bool(ID_PATTERN.fullmatch(value))
+
+
 def session_log_path(session_id):
-    if not session_id:
+    if not valid_id(session_id):
         return None
     files = list(sessions_dir().glob(f"**/{session_id}/session.jsonl"))
     return files[0] if files else None
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _number(value):
+    return value if type(value) in (int, float) else None
 
 
 def find_model_completed(node):
@@ -53,21 +71,25 @@ def find_value(node, key):
 
 
 def _event_kind(e):
-    return ((e.get("payload") or {}).get("event") or {}).get("kind")
+    return _dict(_dict(e.get("payload")).get("event")).get("kind")
 
 
 def _timeline_row(e, node):
-    ts = e.get("recorded_at")
+    ts = _number(e.get("recorded_at"))
     ptype = e.get("payload_type")
-    if not ts or not ptype:
+    if not ts or not isinstance(ptype, str) or not ptype:
         return None
-    payload = e.get("payload") or {}
+    payload = _dict(e.get("payload"))
     label = ptype
     kind = _event_kind(e) or payload.get("kind")
     if kind:
         label += f" {kind}"
+    try:
+        at = datetime.fromtimestamp(ts / 1_000_000, timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
     return {
-        "at": datetime.fromtimestamp(ts / 1_000_000, timezone.utc).isoformat(),
+        "at": at,
         "operation": label,
         "recorded_at": ts,
         "wire_ms": node.get("duration_ms") if node else None,
@@ -119,10 +141,15 @@ def read_records(path):
     out = []
     for line in lines:
         try:
-            out.append(json.loads(line))
+            record = json.loads(line)
         except Exception:
             continue
-    out.sort(key=lambda e: e.get("sequence") or 0)
+        # A valid line with the wrong shape is skipped like an
+        # unparseable one. It must not blank the whole page.
+        if isinstance(record, dict):
+            record["recorded_at"] = _number(record.get("recorded_at"))
+            out.append(record)
+    out.sort(key=lambda e: _number(e.get("sequence")) or 0)
     return out
 
 
@@ -135,19 +162,18 @@ def session_metadata(records):
     """
     model = provider = version = None
     for e in records:
-        payload = e.get("payload") or {}
-        record = payload.get("record") or {}
+        payload = _dict(e.get("payload"))
+        record = _dict(payload.get("record"))
         if e.get("payload_type") == "runtime.session.metadata":
             model = model or record.get("model_id")
             provider = provider or record.get("provider_id")
-            build = record.get("build") or {}
+            build = _dict(record.get("build"))
             version = version or build.get("semver")
         elif e.get("payload_type") == "runtime.command_intake.received":
-            meta = ((record.get("command") or {}).get("session_metadata")
-                    or {})
+            meta = _dict(_dict(record.get("command")).get("session_metadata"))
             model = model or meta.get("model_id")
             provider = provider or meta.get("provider_id")
-            build = meta.get("build") or {}
+            build = _dict(meta.get("build"))
             version = version or build.get("semver")
     return {"model": model, "provider": provider, "version": version}
 
@@ -158,8 +184,9 @@ _RETRYING = re.compile(r"retrying meta model stream in (\d+)ms \(attempt (\d+)/(
 
 def _status_message(e):
     if _event_kind(e) == "status":
-        ev = (e.get("payload") or {}).get("event") or {}
-        return ev.get("message") or ""
+        ev = _dict(_dict(e.get("payload")).get("event"))
+        msg = ev.get("message")
+        return msg if isinstance(msg, str) else ""
     return ""
 
 
@@ -243,7 +270,7 @@ def _paired_intervals(records, started_type, terminal_type, id_key):
         ptype = e.get("payload_type")
         if ptype not in (started_type, terminal_type):
             continue
-        record = (e.get("payload") or {}).get("record") or {}
+        record = _dict(_dict(e.get("payload")).get("record"))
         ts = e.get("recorded_at")
         if ts is None:
             continue
@@ -422,9 +449,10 @@ def _is_activity(e):
 
 
 def _prompt_of(accepted):
-    payload = accepted.get("payload") or {}
-    for msg in payload.get("model_messages") or []:
-        for block in msg.get("content") or []:
+    payload = _dict(accepted.get("payload"))
+    for msg in payload.get("model_messages") if isinstance(payload.get("model_messages"), list) else []:
+        content = _dict(msg).get("content")
+        for block in content if isinstance(content, list) else []:
             if isinstance(block, dict) and block.get("text"):
                 return block["text"]
     return ""
@@ -435,8 +463,29 @@ def turn_outcome(records):
     outcomes = {"completed": "completed", "cancelled": "interrupted", "failed": "failed"}
     for record in reversed(records):
         if record.get("payload_type") == "runtime.session" and _event_kind(record) == "terminal":
-            return outcomes.get(record["payload"]["event"].get("terminal"), "unknown")
+            event = _dict(_dict(record.get("payload")).get("event"))
+            return outcomes.get(event.get("terminal"), "unknown")
     return "unknown"
+
+
+def turn_records(records, turn_index):
+    """Records of one turn by its stored turn_index, or None.
+
+    The index counts every user_intent.accepted record, the way
+    split_turns numbers turns, including turns it skips for having
+    no model call. None means the turn can't be found, so callers
+    must not fall back to the whole session and credit another
+    turn's retries, tools or traces to this run.
+    """
+    if type(turn_index) is not int:
+        return None
+    starts = [i for i, e in enumerate(records or [])
+              if e.get("payload_type") == "runtime.user_intent.accepted"]
+    if not 1 <= turn_index <= len(starts):
+        return None
+    start = starts[turn_index - 1]
+    stop = starts[turn_index] if turn_index < len(starts) else len(records)
+    return records[start:stop]
 
 
 def split_turns(records):
@@ -462,7 +511,8 @@ def split_turns(records):
         calls = calls_from_records(seg)
         if not calls:
             continue
-        activity = [e.get("recorded_at") for e in seg if _is_activity(e)]
+        activity = [e.get("recorded_at") for e in seg
+                    if _is_activity(e) and e.get("recorded_at") is not None]
         start_us = records[start].get("recorded_at")
         if start_us is None or not activity:
             continue
@@ -518,7 +568,7 @@ def live_calls_from_records(records):
 
 
 def _lane_value(node):
-    return (node or {}).get("value")
+    return _dict(node).get("value")
 
 
 def input_traces(records):
@@ -533,15 +583,15 @@ def input_traces(records):
     for e in records or []:
         if _event_kind(e) != "model_input_trace_recorded":
             continue
-        event = (e.get("payload") or {}).get("event") or {}
-        bounded = event.get("bounded") or {}
+        event = _dict(_dict(e.get("payload")).get("event"))
+        bounded = _dict(event.get("bounded"))
         lanes = [{
             "lane": _lane_value(a.get("logical_lane")),
             "source": _lane_value(a.get("source")),
             "wire": _lane_value(a.get("provider_wire_destination")),
             "bytes": a.get("byte_count"),
             "lane_count": a.get("lane_count"),
-        } for a in bounded.get("aggregates") or []]
+        } for a in (bounded.get("aggregates") if isinstance(bounded.get("aggregates"), list) else []) if isinstance(a, dict)]
         traces.append({
             "step": event.get("model_step"),
             "total_bytes": bounded.get("total_lane_bytes"),

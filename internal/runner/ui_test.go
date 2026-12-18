@@ -2,9 +2,10 @@ package runner
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -133,9 +134,16 @@ func TestEnsureRestartsOnlyPidfileServer(t *testing.T) {
 	}
 	ui.KillPID = func(pid int) error { killed = pid; up = false; return nil }
 	ui.PIDAlive = func(pid int) bool { return pid == 4242 }
+	// A Python server's record. Either language's pidfile must
+	// prove the same way, so this one names lib/server.py.
+	ui.Identity = func(pid int) (string, string) {
+		return "Fri Dec 18 20:52:50 2026", "python3 /repo/lib/server.py"
+	}
 	ui.StartServer = func() error { started = true; return nil }
 	ui.OpenBrowser = func(string) {}
-	if err := os.WriteFile(filepath.Join(ui.DataDir, "server.pid"), []byte("4242\n"), 0o644); err != nil {
+	raw := fmt.Sprintf(`{"pid": 4242, "port": %d, "version": %d, "started": "Fri Dec 18 20:52:50 2026", "command": "python3 /repo/lib/server.py"}`,
+		ui.Port, server.Version-1)
+	if err := os.WriteFile(filepath.Join(ui.DataDir, "server.pid"), []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ui.Ensure()
@@ -159,30 +167,99 @@ func TestEnsureRestartsOnlyPidfileServer(t *testing.T) {
 	if killed != 0 {
 		t.Errorf("an unrecorded process must never be killed, got %d", killed)
 	}
-	if ui.Enabled() || !strings.Contains(errOut.String(), "in use") {
+	if ui.Enabled() || !strings.Contains(errOut.String(), "can't prove it started") {
 		t.Errorf("blocked state lost: enabled=%v err=%q", ui.Enabled(), errOut.String())
+	}
+}
+
+func writeRecord(t *testing.T, dir string, rec pidfileRecord) {
+	t.Helper()
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.pid"), data, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestPidfileRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	if err := WritePidfile(dir); err != nil {
+	if err := WritePidfile(dir, 19876); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "server.pid"))
-	if err != nil || strings.TrimSpace(string(data)) != strconv.Itoa(os.Getpid()) {
-		t.Fatalf("pidfile = %q %v", data, err)
+	rec, ok := readPidfileRecord(filepath.Join(dir, "server.pid"))
+	if !ok || rec.PID != os.Getpid() || rec.Port != 19876 ||
+		rec.Version != server.Version || rec.Started == "" || rec.Command == "" {
+		t.Fatalf("pidfile = %+v ok=%v", rec, ok)
+	}
+	// The record this process just wrote must verify as itself.
+	ui := &UI{Port: 19876, DataDir: dir}
+	if pid, proven := ui.verifiedPidfilePID(float64(server.Version)); !proven || pid != os.Getpid() {
+		t.Errorf("own record = %d %v", pid, proven)
 	}
 	RemovePidfile(dir)
 	if _, err := os.Stat(filepath.Join(dir, "server.pid")); !os.IsNotExist(err) {
 		t.Error("pidfile must be removed for the owning process")
 	}
 	// A foreign pid in the file is left alone.
-	if err := os.WriteFile(filepath.Join(dir, "server.pid"), []byte("999999\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeRecord(t, dir, pidfileRecord{PID: 999999, Port: 19876,
+		Version: server.Version, Started: "x", Command: "other serve"})
 	RemovePidfile(dir)
 	if _, err := os.Stat(filepath.Join(dir, "server.pid")); err != nil {
 		t.Error("a foreign pidfile must be left alone")
+	}
+}
+
+func TestPidfileIdentityRefusals(t *testing.T) {
+	base := pidfileRecord{PID: 4242, Port: 19876, Version: server.Version - 1,
+		Started: "t0", Command: "/bin/meta-benchmark serve"}
+	cases := []struct {
+		name     string
+		rec      *pidfileRecord
+		raw      string
+		identity func(int) (string, string)
+	}{
+		{"reused pid", &base, "", func(int) (string, string) { return "t1", "/bin/meta-benchmark serve" }},
+		{"other command", &base, "", func(int) (string, string) { return "t0", "sleep 60" }},
+		{"unknown identity", &base, "", func(int) (string, string) { return "", "" }},
+		{"bare pid from old server", nil, "4242\n", func(int) (string, string) { return "t0", "/bin/meta-benchmark serve" }},
+	}
+	wrongPort, wrongVersion := base, base
+	wrongPort.Port++
+	wrongVersion.Version--
+	cases = append(cases,
+		struct {
+			name     string
+			rec      *pidfileRecord
+			raw      string
+			identity func(int) (string, string)
+		}{"other port", &wrongPort, "", func(int) (string, string) { return "t0", "/bin/meta-benchmark serve" }},
+		struct {
+			name     string
+			rec      *pidfileRecord
+			raw      string
+			identity func(int) (string, string)
+		}{"version the port did not answer", &wrongVersion, "", func(int) (string, string) { return "t0", "/bin/meta-benchmark serve" }})
+	for _, c := range cases {
+		ui, _, errOut := newFakeUI(t)
+		killed := 0
+		ui.FetchLogs = func() (map[string]any, bool) {
+			return map[string]any{"version": float64(server.Version - 1)}, true
+		}
+		ui.KillPID = func(pid int) error { killed = pid; return nil }
+		ui.PIDAlive = func(int) bool { return true }
+		ui.Identity = c.identity
+		ui.StartServer = func() error { t.Errorf("%s: must not start over", c.name); return nil }
+		ui.OpenBrowser = func(string) {}
+		if c.rec != nil {
+			writeRecord(t, ui.DataDir, *c.rec)
+		} else if err := os.WriteFile(filepath.Join(ui.DataDir, "server.pid"), []byte(c.raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ui.Ensure()
+		if killed != 0 || ui.Enabled() || !strings.Contains(errOut.String(), "Stop that server yourself") {
+			t.Errorf("%s: killed=%d enabled=%v err=%q", c.name, killed, ui.Enabled(), errOut.String())
+		}
 	}
 }

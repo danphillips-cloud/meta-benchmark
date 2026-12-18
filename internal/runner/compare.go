@@ -42,6 +42,14 @@ func (r *Runner) RunCompare(ctx context.Context, prompt, mode string,
 		models = append(models, ProviderModel{
 			Provider: leg.Provider, Model: resolved, HasModel: true})
 	}
+	for _, leg := range models {
+		if leg.Provider == "anthropic" {
+			if _, err := AnthropicMaxTokens(); err != nil {
+				return 2, err
+			}
+			break
+		}
+	}
 	out := r.Out
 	if out == nil {
 		out = os.Stdout

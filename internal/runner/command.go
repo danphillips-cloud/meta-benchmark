@@ -49,6 +49,7 @@ func ParseCompareModels(text string) []ProviderModel {
 // CompareModelsFor returns the legs for a compare mode.
 // Preset env vars are read at call time.
 func CompareModelsFor(mode string) ([]ProviderModel, error) {
+	var key, fallback string
 	switch mode {
 	case "meta":
 		joined := ""
@@ -58,17 +59,29 @@ func CompareModelsFor(mode string) ([]ProviderModel, error) {
 			}
 			joined += "meta:" + m
 		}
-		return ParseCompareModels(comparePreset("COMPARE_META", joined)), nil
+		key, fallback = "COMPARE_META", joined
 	case "claude":
-		return ParseCompareModels(comparePreset(
-			"COMPARE_CLAUDE", "claude-code:muse-wonder-1.0,claude-code:claude-sonnet-5-5")), nil
+		key, fallback = "COMPARE_CLAUDE", "claude-code:muse-wonder-1.0,claude-code:claude-sonnet-5-5"
 	case "custom", "":
-		return ParseCompareModels(comparePreset(
-			"COMPARE_MODELS",
-			"meta:muse-wonder-1.0,claude-code:muse-wonder-1.0,claude-code:claude-sonnet-5-5")), nil
+		key, fallback = "COMPARE_MODELS", "meta:muse-wonder-1.0,claude-code:muse-wonder-1.0,claude-code:claude-sonnet-5-5"
+	default:
+		return nil, fmt.Errorf("unknown compare mode '%s' (valid: %s)",
+			mode, strings.Join(CompareModes, ", "))
 	}
-	return nil, fmt.Errorf("unknown compare mode '%s' (valid: %s)",
-		mode, strings.Join(CompareModes, ", "))
+	models := ParseCompareModels(comparePreset(key, fallback))
+	if len(models) == 0 {
+		name := mode
+		if name == "" {
+			name = "custom"
+		}
+		return nil, fmt.Errorf("compare mode '%s' has no models. Check %s", name, key)
+	}
+	for _, m := range models {
+		if err := ValidateProvider(m.Provider); err != nil {
+			return nil, err
+		}
+	}
+	return models, nil
 }
 
 func modeLabel(mode string) string {

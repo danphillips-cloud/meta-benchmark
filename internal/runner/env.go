@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,6 +81,7 @@ func ResolveDataDir() string {
 
 var stripEnv = []string{
 	"META_API_KEY", "MUSE_API_TOKEN", "MODEL_API_KEY", "ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
 	"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
 }
 
@@ -128,9 +130,25 @@ func DefaultModel(provider string) (string, bool) {
 	}
 }
 
+// Providers are the only provider names the launcher knows.
+var Providers = []string{"meta", "echo", "anthropic", "claude-code", "codex"}
+
+// ValidateProvider rejects a typo instead of treating it as Muse.
+func ValidateProvider(provider string) error {
+	for _, known := range Providers {
+		if provider == known {
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown provider %q (valid: %s)", provider, strings.Join(Providers, ", "))
+}
+
 // ResolveModel applies defaults and rejects an unspecified
 // Codex model before any work happens.
 func ResolveModel(provider, model string) (string, error) {
+	if err := ValidateProvider(provider); err != nil {
+		return "", err
+	}
 	if model == "" {
 		def, _ := DefaultModel(provider)
 		model = def
@@ -211,7 +229,9 @@ func HarnessVersion(provider string) *string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, binary, "--version").Output(); err == nil {
+	versionCmd := exec.CommandContext(ctx, binary, "--version")
+	versionCmd.Env = CleanEnv()
+	if out, err := versionCmd.Output(); err == nil {
 		if text := strings.TrimSpace(string(out)); text != "" {
 			if first := strings.TrimSpace(strings.Split(text, "\n")[0]); first != "" {
 				version = &first
@@ -252,6 +272,13 @@ func pricingPair(value any, where string) (Rates, error) {
 	if !ok {
 		return Rates{}, fmt.Errorf("pricing in %s needs input_per_mtok and output_per_mtok", where)
 	}
+	for key := range m {
+		switch key {
+		case "input_per_mtok", "output_per_mtok", "cached_per_mtok", "cache_creation_per_mtok":
+		default:
+			return Rates{}, fmt.Errorf("pricing in %s has unknown key(s): %s", where, key)
+		}
+	}
 	var pair Rates
 	fields := []struct {
 		key string
@@ -268,7 +295,7 @@ func pricingPair(value any, where string) (Rates, error) {
 			continue
 		}
 		rate, isNum := pricingNumber(raw)
-		if _, isBool := raw.(bool); isBool || !present || !isNum || rate < 0 {
+		if _, isBool := raw.(bool); isBool || !present || !isNum || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
 			return Rates{}, fmt.Errorf(
 				"pricing in %s needs a number at or above zero for '%s'", where, f.key)
 		}

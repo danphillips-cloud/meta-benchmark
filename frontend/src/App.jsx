@@ -144,7 +144,10 @@ function AppShell() {
     // run's URL. The token is taken after the hidden check, so a
     // skipped poll does not invalidate a fetch already in flight.
     const guard = requestGuardRef.current;
-    const token = guard.take();
+    // No run id means a background poll. It skips while a request
+    // is already running, where an explicit refresh always wins.
+    const token = guard.take(runId === undefined);
+    if (token == null) return;
     try {
       const d = await fetchLogs(runId ?? routeRunRef.current);
       if (!guard.isCurrent(token)) return;
@@ -161,6 +164,8 @@ function AppShell() {
     } catch (e) {
       if (!guard.isCurrent(token)) return;
       setSourceText("Could not reach the local server: " + e.message);
+    } finally {
+      guard.finish();
     }
   }, []);
 
