@@ -108,7 +108,7 @@
   .copyToast { position:absolute; top:calc(100% + 6px); right:0; z-index:3; padding:3px 8px; border-radius:6px; font-size:12px; font-weight:600; color:var(--card); background:var(--ink); white-space:nowrap; pointer-events:none; opacity:0; transform:translateY(-2px); transition:opacity .15s ease, transform .15s ease; }
   .copyToast.show { opacity:1; transform:none; }
   .promptWindowWrap:hover .iconBtn, .promptWindowWrap:focus-within .iconBtn, .promptHead:hover .iconBtn, .promptHead:focus-within .iconBtn { opacity:1; }
-  @media (prefers-reduced-motion: reduce) { #latestPrompt.promptLong, .promptChevron, .iconBtn, .copyToast { transition:none; } }
+  @media (prefers-reduced-motion: reduce) { #latestPrompt.promptLong, .promptChevron, .replyChevron, .iconBtn, .copyToast { transition:none; } }
   #runChips { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
   #error { display:none; margin:12px 0 0; padding:9px 11px; border-radius:8px; background:var(--errbg); color:var(--bad); border:1px solid var(--errline); font-size:13px; }
   .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:12px; }
@@ -213,6 +213,11 @@
   .statlet .unit { display:inline; font-size:11px; color:var(--faint); }
   .reply { font-size:14px; line-height:1.6; margin-top:4px; overflow-wrap:break-word; }
   .reply.collapsed { max-height:190px; overflow:hidden; -webkit-mask-image:linear-gradient(to bottom, #000 72%, transparent); mask-image:linear-gradient(to bottom, #000 72%, transparent); }
+  .replyWindowWrap { position:relative; }
+  .replyExpandHit { position:absolute; inset:0; z-index:1; width:100%; height:100%; padding:0; background:transparent; border:none; border-radius:8px; cursor:pointer; }
+  .replyChevron { position:absolute; right:10px; bottom:7px; display:grid; place-items:center; width:18px; height:18px; color:var(--faint); transition:color .15s ease, transform .15s ease; }
+  .replyChevron svg { width:18px; height:18px; }
+  .replyWindowWrap:hover .replyChevron, .replyWindowWrap:focus-within .replyChevron { color:var(--accent-dark); transform:translateY(1px); }
   .reply > :last-child { margin-bottom:0; }
   .reply a { color:var(--accent-dark); font-weight:550; text-decoration:underline; text-underline-offset:2px; }
   .reply a:hover { text-decoration-thickness:2px; }
