@@ -428,6 +428,8 @@ test("walkthroughSteps: seven steps in issue order with honest routes", () => {
   assert.equal(empty[1].route, "/");
   assert.equal(empty[6].route, "/timeline");
   assert.ok(populated.every((s) => s.title && s.body && s.target));
+  assert.match(populated[0].body, /Run meta-benchmark and type a prompt/);
+  assert.ok(!populated.some((s) => s.body.includes("./run-muse")));
 });
 
 test("walkthroughSteps: story title fits both panels and small targets stay small", () => {
@@ -1183,6 +1185,8 @@ test("radarReport: mechanical summary and method, recorded numbers only", () => 
   assert.match(halves, /1,001/);
   const empty = radarReport(radarMatrix([]), "2026-03-04T10:00:00Z");
   assert.match(empty, /No prompt has two versions/);
+  assert.match(empty, /Run meta-benchmark --suite under a second version/);
+  assert.ok(!empty.includes("./run-muse"));
 });
 
 test("xrayFirstLanes: biggest recorded lanes first, works without a system lane", () => {
@@ -1505,7 +1509,8 @@ test("reproPack: embeds the card body, full prompt and full reply", () => {
 
 test("reproPack: rerun command rebuilt from recorded fields only", () => {
   const pack = reproPack(PAYLOAD());
-  assert.ok(pack.includes('./run-muse --provider "meta" --model "muse-wonder-full-1.0" "what is 2+2"'));
+  assert.ok(pack.includes('meta-benchmark --provider "meta" --model "muse-wonder-full-1.0" "what is 2+2"'));
+  assert.ok(!pack.includes("./run-muse"));
   assert.ok(!pack.includes("--minimal"));
   assert.ok(!pack.includes("/Users/"));
   assert.ok(!pack.includes("muse exec"));
@@ -1527,7 +1532,7 @@ test("reproPack: rerun command rebuilt from recorded fields only", () => {
   assert.ok(hostile.includes('--provider "meta; rm -rf ~ #"'));
   assert.ok(hostile.includes('--model "m \\$(id) \\"x\\""'));
   assert.match(watched, /interactive session/);
-  assert.ok(!watched.includes("./run-muse --provider"));
+  assert.ok(!watched.includes("meta-benchmark --provider"));
 });
 
 test("reproPack: per-call table is chronological with dash discipline", () => {

@@ -18,11 +18,12 @@ await build({
   stdin: { contents: `export { default as Runs, summaryText, clampPageIndex } from "./views/Runs.jsx";
     export { default as Timeline } from "./views/Timeline.jsx";
     export { default as Overview, replyHtml } from "./views/Overview.jsx";
-    export { default as Xray } from "./views/Xray.jsx";`, resolveDir: src },
+    export { default as Xray } from "./views/Xray.jsx";
+    export { default as Radar } from "./views/Radar.jsx";`, resolveDir: src },
   outfile: output, bundle: true, platform: "node", format: "esm", jsx: "automatic",
   external: ["react", "react/*", "react-dom/*", "react-router"],
 });
-const { Runs, summaryText, clampPageIndex, Timeline, Overview, replyHtml, Xray } = await import(pathToFileURL(output));
+const { Runs, summaryText, clampPageIndex, Timeline, Overview, replyHtml, Xray, Radar } = await import(pathToFileURL(output));
 const session = { run_id: "codex-test", provider: "codex", model: "test-model",
   prompt: "ping", status: "completed", context_mode: "minimal", calls: null,
   wall_ms: 42, model_ms: null, overhead_ms: null, cost_usd: null,
@@ -133,4 +134,10 @@ test("X-ray shows traces a running run has now, not a snapshot", () => {
   assert.doesNotMatch(arrived, /nothing to X-ray/);
   assert.match(arrived, /1,000 bytes sent/);
   assert.match(arrived, /2,000 bytes/);
+});
+
+test("empty Radar points at the installed binary", () => {
+  const html = render(Radar, { ...data, sessions: [] });
+  assert.match(html, /meta-benchmark --suite/);
+  assert.doesNotMatch(html, /\.\/run-muse/);
 });

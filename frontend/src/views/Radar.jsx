@@ -68,7 +68,7 @@ export default function Radar({ data }) {
           </div>
         ) : null}
         <p className="note">
-          Fill a new column with <code className="inline">./run-muse --suite</code> in the terminal.
+          Fill a new column with <code className="inline">meta-benchmark --suite</code> in the terminal.
           It runs golden-prompts.json three times per prompt by default and stamps each run for this page.
           A change figure needs at least {RADAR_MIN_RUNS} recorded observations on both versions.
           Below that the medians still show and the change stays a dash.
@@ -92,7 +92,7 @@ export default function Radar({ data }) {
           ) : null}
         </div>
         {!shownRows.length ? (
-          <div className="empty">No completed runs yet. Run ./run-muse --suite to start the radar.</div>
+          <div className="empty">No completed runs yet. Run meta-benchmark --suite to start the radar.</div>
         ) : (
           <div className="tableWrap">
             <table>
