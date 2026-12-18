@@ -2,28 +2,13 @@
 
 A one-shot prompt describes a complete small app in a single instruction. I use them as benchmark runs because they do real work. The model has to plan the files, write code, use tools, and check the result. The Overview page then shows where the time went.
 
-These prompts run on your Muse login and need no separate API keys. The default model, Wonder Full, needs a Power Usage or Maximum Usage plan. On another plan, add `--model` with a model you can use. A subscription login spends plan allowance. A Muse login that uses an API key bills that key. Each one is scoped to a new folder inside its run workspace under `muse-runs/`. No tracked repo files should change.
+This page is a prompt gallery, not a setup guide. If you haven't installed the tool or recorded a first run, the [README](../README.md#install-and-get-a-first-result) and the [user guide](user-guide.md) come first.
 
-## Run your first one
+> **Cost.** These prompts run on your Muse login and need no separate API keys. A subscription spends plan allowance, while a Muse login that uses an API key bills that key. Each build is a full agent run, so it isn't a trivial amount either way.
 
-Start from the repo root after following the [setup instructions](user-guide.md#set-up).
+The default model, Wonder Full, needs a Power Usage or Maximum Usage plan. On another plan, add `--model muse-wonder-1.0` or a model you can use. Each prompt is scoped to a new folder inside its run workspace under `muse-runs/<run id>/workspace/`, so your own files shouldn't change. Pick one and run it as one command.
 
-```sh
-muse login
-./run-muse --minimal "what is 2+2"
-```
-
-Follow the printed UI address and inspect the [time split](glossary.md#time-measurements) and recorded call count. Then pick one of the app prompts below and run it as one command.
-
-To see the Meta models attempt the same build, add the compare flag. It runs four models per round, including Wonder Full, so one command is four full builds on your Muse login.
-
-```sh
-./run-muse --minimal --compare meta "PASTE ONE PROMPT HERE"
-```
-
-Compare mode runs each model in its own workspace. The Compare page lines up the recorded times. Pick a run there to find its files under that run folder in `muse-runs/`.
-
-To put Meta, OpenAI and Claude on the same prompt, use the [three-way comparison guide](openai.md).
+To see several Meta models attempt the same build, the [user guide's compare section](user-guide.md#repeat-and-compare) covers legs, repeats, and which presets cost money. The default `meta` preset is four full builds per round. That's worth knowing before you add `--repeat 3`. For Meta against OpenAI and Claude, see the [three-way comparison guide](openai.md).
 
 ## What makes these prompts work
 
@@ -46,7 +31,7 @@ I repeat the same constraints in every prompt. Repetition is the point. A one-sh
 This one suits a first long run. It mixes layout, state, drag interactions, search, and browser storage.
 
 ```sh
-./run-muse --minimal "Build a project management dashboard for a small marketing team in a new folder named project-dashboard. Create exactly index.html, style.css, and app.js. Include a sidebar labelled Projects, Calendar, and Settings, a three-column Kanban board, and a summary strip showing open tasks per person. Seed it with nine realistic campaign tasks across three people. Let me add a task, search tasks by text, filter by owner, and drag cards between To do, Doing, and Done. Save changes in localStorage and add a reset sample data button. Use a white working surface, dark text, and one blue accent colour. Use no external URLs, fonts, images, libraries, build step, or server. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside project-dashboard. Final reply under 120 words with the controls, files created, and check result."
+meta-benchmark --minimal "Build a project management dashboard for a small marketing team in a new folder named project-dashboard. Create exactly index.html, style.css, and app.js. Include a sidebar labelled Projects, Calendar, and Settings, a three-column Kanban board, and a summary strip showing open tasks per person. Seed it with nine realistic campaign tasks across three people. Let me add a task, search tasks by text, filter by owner, and drag cards between To do, Doing, and Done. Save changes in localStorage and add a reset sample data button. Use a white working surface, dark text, and one blue accent colour. Use no external URLs, fonts, images, libraries, build step, or server. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside project-dashboard. Final reply under 120 words with the controls, files created, and check result."
 ```
 
 Open the finished `index.html`. Drag one card into Done. Refresh the page. The card should stay there.
@@ -56,7 +41,7 @@ Open the finished `index.html`. Drag one card into Done. Refresh the page. The c
 This prompt asks for a mobile layout inside a normal browser page. It adds charts, tabs, forms, and saved activity data.
 
 ```sh
-./run-muse --minimal "Build a mobile-first fitness tracker for gym members in a new folder named fitness-tracker. Create exactly index.html, style.css, and app.js. Use a phone-width layout with bottom tabs labelled Home, Workouts, Progress, and Profile. Home shows a daily step ring drawn with SVG, calories, active minutes, and today's workout list. Workouts lets me add an activity with type, minutes, and calories. Progress shows a seven-day bar chart drawn without libraries. Profile holds editable daily step and calorie goals. Seed seven days of realistic activity, save entries and goals in localStorage, and make every tab work. Use charcoal panels, white text, and one green accent colour. Use no external URLs, fonts, images, libraries, build step, or server. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside fitness-tracker. Final reply under 120 words with the controls, files created, and check result."
+meta-benchmark --minimal "Build a mobile-first fitness tracker for gym members in a new folder named fitness-tracker. Create exactly index.html, style.css, and app.js. Use a phone-width layout with bottom tabs labelled Home, Workouts, Progress, and Profile. Home shows a daily step ring drawn with SVG, calories, active minutes, and today's workout list. Workouts lets me add an activity with type, minutes, and calories. Progress shows a seven-day bar chart drawn without libraries. Profile holds editable daily step and calorie goals. Seed seven days of realistic activity, save entries and goals in localStorage, and make every tab work. Use charcoal panels, white text, and one green accent colour. Use no external URLs, fonts, images, libraries, build step, or server. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside fitness-tracker. Final reply under 120 words with the controls, files created, and check result."
 ```
 
 Add a workout, then open Progress. The new activity should appear in the totals.
@@ -66,7 +51,7 @@ Add a workout, then open Progress. The new activity should appear in the totals.
 This is the shopping prompt without the dangerous parts. It has a catalogue and a cart, but no payment provider, account system, or network calls.
 
 ```sh
-./run-muse --minimal "Build a specialty coffee store for home brewers in a new folder named coffee-store. Create exactly index.html, style.css, and app.js. Show a compact sale banner, a searchable grid of eight coffees with origin, roast level, tasting notes, bag size, and price, plus filters for roast and brewing method. Draw simple bag artwork with CSS shapes instead of images. Add a cart drawer with quantity controls, a running total, and a simulated checkout button that clears the cart and shows an order confirmation. Let me switch a product between one bag and a monthly subscription with a lower repeat price. Save the cart in localStorage. Use warm paper tones, brown text, and one orange accent colour. Use no external URLs, fonts, images, libraries, build step, server, payment service, or user accounts. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside coffee-store. Final reply under 120 words with the controls, files created, and check result."
+meta-benchmark --minimal "Build a specialty coffee store for home brewers in a new folder named coffee-store. Create exactly index.html, style.css, and app.js. Show a compact sale banner, a searchable grid of eight coffees with origin, roast level, tasting notes, bag size, and price, plus filters for roast and brewing method. Draw simple bag artwork with CSS shapes instead of images. Add a cart drawer with quantity controls, a running total, and a simulated checkout button that clears the cart and shows an order confirmation. Let me switch a product between one bag and a monthly subscription with a lower repeat price. Save the cart in localStorage. Use warm paper tones, brown text, and one orange accent colour. Use no external URLs, fonts, images, libraries, build step, server, payment service, or user accounts. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside coffee-store. Final reply under 120 words with the controls, files created, and check result."
 ```
 
 Add two different bags. Change one quantity. Refresh before checkout. The cart should come back with the same total.
@@ -76,7 +61,7 @@ Add two different bags. Change one quantity. Refresh before checkout. The cart s
 Internal tools make good benchmark prompts because the workflow is precise. This one covers tables, filters, data edits, and a file download.
 
 ```sh
-./run-muse --minimal "Build an internal inventory tool for warehouse staff in a new folder named inventory-tool. Create exactly index.html, style.css, and app.js. Seed twelve products with SKU, name, location, stock, reorder level, and unit cost. Show a searchable table, location filter, low-stock rows marked in orange, and summary cards for product count, total units, stock value, and reorder alerts. Let me add a product, adjust stock with plus and minus controls, and export the current table as a CSV download. Save changes in localStorage and add a reset sample data button. Use a plain light workspace, compact rows, and one teal accent colour. Use no external URLs, fonts, images, libraries, build step, or server. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside inventory-tool. Final reply under 120 words with the controls, files created, and check result."
+meta-benchmark --minimal "Build an internal inventory tool for warehouse staff in a new folder named inventory-tool. Create exactly index.html, style.css, and app.js. Seed twelve products with SKU, name, location, stock, reorder level, and unit cost. Show a searchable table, location filter, low-stock rows marked in orange, and summary cards for product count, total units, stock value, and reorder alerts. Let me add a product, adjust stock with plus and minus controls, and export the current table as a CSV download. Save changes in localStorage and add a reset sample data button. Use a plain light workspace, compact rows, and one teal accent colour. Use no external URLs, fonts, images, libraries, build step, or server. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside inventory-tool. Final reply under 120 words with the controls, files created, and check result."
 ```
 
 Export the CSV, then lower one item below its reorder level. The alert count should rise straight away.
@@ -86,7 +71,7 @@ Export the CSV, then lower one item below its reorder level. The alert count sho
 Landing pages test layout and copy more than state. This one still has useful behaviour through its countdown, agenda, pricing, and form validation.
 
 ```sh
-./run-muse --minimal "Build an event registration landing page for a one-day local web builders meetup in a new folder named meetup-landing. Create exactly index.html, style.css, and app.js. Include a sticky header, a hero with the event promise and two clear calls to action, a live countdown to a fixed future date written in the JavaScript, four speaker cards with CSS-only initials avatars, a timed agenda, three ticket tiers, venue details, and an early bird registration form. Validate name, email, and ticket choice on the page, show field errors inline, and replace the form with a confirmation after a valid simulated registration. Add an FAQ accordion and make the page work well at phone width. Use off-white sections, near-black text, and one red accent colour. Use no external URLs, fonts, images, libraries, build step, server, map embed, payment service, or real form submission. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside meetup-landing. Final reply under 120 words with the controls, files created, and check result."
+meta-benchmark --minimal "Build an event registration landing page for a one-day local web builders meetup in a new folder named meetup-landing. Create exactly index.html, style.css, and app.js. Include a sticky header, a hero with the event promise and two clear calls to action, a live countdown to a fixed future date written in the JavaScript, four speaker cards with CSS-only initials avatars, a timed agenda, three ticket tiers, venue details, and an early bird registration form. Validate name, email, and ticket choice on the page, show field errors inline, and replace the form with a confirmation after a valid simulated registration. Add an FAQ accordion and make the page work well at phone width. Use off-white sections, near-black text, and one red accent colour. Use no external URLs, fonts, images, libraries, build step, server, map embed, payment service, or real form submission. It must work by opening index.html from the filesystem. Run node --check app.js if node is available. Fix any failure and rerun the check. Do not modify files outside meetup-landing. Final reply under 120 words with the controls, files created, and check result."
 ```
 
 Submit the form empty first. Fix the highlighted fields and submit again. The confirmation should replace the form.
@@ -111,7 +96,7 @@ Do not modify files outside [folder].
 Final reply under 120 words with the controls, files created, and check result.
 ```
 
-Then run it with `./run-muse --minimal` and the full prompt in quotes.
+Then run it with `meta-benchmark --minimal` and the full prompt in quotes. The reply lands directly below the prompt on Overview, which makes the agent's claims easy to compare against the app you just opened.
 
 ## Judge the run, not the sales pitch
 

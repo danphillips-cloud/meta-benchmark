@@ -476,7 +476,8 @@ export function fastestOf(rows) {
 }
 
 // The only Meta models the benchmark UI lists. Order matches
-// the model picker and run-muse META_MODELS.
+// the model picker, the Go runner's metaModels and run-muse
+// META_MODELS.
 export const META_MODELS = ["muse-wonder-1.0", "muse-wonder-full-1.0",
   "muse-spark-1.3", "muse-spark-1.2"];
 
@@ -646,7 +647,7 @@ export function walkthroughSteps({ selectedId } = {}) {
   return [
     { key: "terminal", route: null, target: '[data-tour="terminal"]',
       title: "Runs start in the terminal",
-      body: "Run ./run-muse and type a prompt. Every run appears here with its timing recorded." },
+      body: "Run meta-benchmark and type a prompt. Every run appears here with its timing recorded." },
     { key: "split", route: overview, target: '[data-tour="split"]',
       title: "Where the time went",
       body: "Wall is the whole run. It splits into Model, Tools, Approval wait, and Muse, all from timestamps in Muse's own log." },
@@ -1542,7 +1543,7 @@ export function radarReport(matrix, generatedAt) {
     });
   } else {
     lines.push("No prompt has two versions with at least " + RADAR_MIN_RUNS
-      + " completed runs each yet. Run ./run-muse --suite under a second "
+      + " completed runs each yet. Run meta-benchmark --suite under a second "
       + "version to fill this in.");
   }
   lines.push("", "## Medians by prompt and version", "");
@@ -2009,7 +2010,7 @@ export function reproPack(data) {
       + "There is no one-command rerun for it. "
       + "The prompt and every recorded number are in this pack.");
   } else {
-    const parts = ["./run-muse"];
+    const parts = ["meta-benchmark"];
     // The pack gets shared and pasted, so provider and model get
     // the same shell quoting as the prompt.
     if (provider) parts.push('--provider "' + shellPrompt(provider) + '"');

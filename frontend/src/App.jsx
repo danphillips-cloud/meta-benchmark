@@ -156,7 +156,7 @@ function AppShell() {
       setPaused(false);
       setSourceText((d.sessions || []).length
         ? "Sessions: " + (d.sessions || []).length + " run(s) · " + (d.events || []).length + " call(s) · updated " + new Date().toLocaleTimeString()
-        : "No runs yet. Run ./run-muse in your terminal and type a prompt.");
+        : "No runs yet. Run meta-benchmark in your terminal and type a prompt.");
       const sig = dataSignature(d);
       if (sig === sigRef.current) return;
       sigRef.current = sig;
@@ -314,7 +314,7 @@ function AppShell() {
           </div>
           <div className="sideFoot" data-tour="terminal">
             <span className={"live" + (paused ? " paused" : "")}>{paused ? "● Paused (tab hidden)" : "● Live"}</span>
-            <span>{sourceText}</span><br />Runs start in the terminal: <code className="inline">./run-muse</code>
+            <span>{sourceText}</span><br />Runs start in the terminal: <code className="inline">meta-benchmark</code>
           </div>
         </aside>
         <div className="shade" aria-hidden="true" onClick={() => setDrawerOpen(false)} />
@@ -395,10 +395,10 @@ function AppShell() {
                   <li>Timeline middle column is time to the next step, not step cost.</li>
                   <li><strong>Replay</strong> plays the selected run back at its recorded step times. Counters count only calls that had landed by the playhead. Model bar starts are derived from recorded model time. Steps with no recorded time stay off the ruler. The thin lane under the ruler holds named tool and approval segments at true width, so short tools are slivers.</li>
                   <li><strong>X-ray</strong> shows what Muse sent on each model call, lane by lane, in recorded bytes. Bytes are not tokens and are never converted. The token table under the bars is a separate unit. A partial note means the log omitted some lane groups for that call.</li>
-                  <li><strong>Radar</strong> lines medians up by prompt and harness version. Run <code>./run-muse --suite</code> after a Muse update to fill a new column. A change figure needs at least {RADAR_MIN_RUNS} recorded observations on both versions and is plain arithmetic on medians. The report buttons generate those same numbers as markdown.</li>
+                  <li><strong>Radar</strong> lines medians up by prompt and harness version. Run <code>meta-benchmark --suite</code> after a Muse update to fill a new column. A change figure needs at least {RADAR_MIN_RUNS} recorded observations on both versions and is plain arithmetic on medians. The report buttons generate those same numbers as markdown.</li>
                   <li><strong>Why was this slow</strong> ranks one run from recorded data only. Buckets show where the wall went. Findings name what stands out inside them, like a stall inside model time. Thresholds only choose what surfaces. Every number is recorded, and Watch links open Replay at that moment.</li>
                 </ul>
-                <p><code>./run-muse</code> prompt loop · <code>./run-muse "hi"</code> single run · <code>./run-muse --compare meta "hi"</code> one prompt, four Meta models · <code>python3 tests/test_tool.py</code> tests</p>
+                <p><code>meta-benchmark</code> prompt loop · <code>meta-benchmark "hi"</code> single run · <code>meta-benchmark --compare meta "hi"</code> one prompt, four Meta models · <code>meta-benchmark --help</code> all options</p>
                 <p>
                   <a href="https://meta-models.github.io/muse-code-sdk/1.4/" target="_blank" rel="noopener">Muse SDK docs</a>
                   {" · "}

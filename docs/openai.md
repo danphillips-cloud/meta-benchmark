@@ -19,24 +19,28 @@ printenv OPENAI_API_KEY | codex login --with-api-key
 
 The benchmark removes `OPENAI_API_KEY`, `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN` from Codex's environment. An exported key alone will not work. Both commands above establish a login that the CLI can reuse. The benchmark does not change it.
 
-Choose an OpenAI model available to that account. There is no default:
+> **Cost warning.** The next command runs Codex for real. A ChatGPT login consumes plan usage, and an API-key login bills that key. The benchmark prints a notice, but it doesn't ask for confirmation, and Codex cost isn't recorded afterwards.
+
+Choose an OpenAI model available to that account. There is no default, and leaving it out stops the run with `Codex requires --model or BENCH_CODEX_MODEL`:
 
 ```sh
 export BENCH_CODEX_MODEL="YOUR_OPENAI_MODEL_ID"
-./run-muse --provider codex --model "$BENCH_CODEX_MODEL" --minimal "Reply with exactly: pong"
+meta-benchmark --provider codex --model "$BENCH_CODEX_MODEL" --minimal "Reply with exactly: pong"
 ```
 
-The benchmark prints a usage notice and starts the run. It does not ask for confirmation. The default timeout is 300 seconds. Change it with `--timeout`. Interrupted and timed-out runs keep their events and partial files.
+The default timeout is 300 seconds. Change it with `--timeout`. Interrupted and timed-out runs keep their events and partial files.
 
 For a first offline run or a comparison of provider costs, see the [user guide](user-guide.md#choose-a-provider-and-model).
 
 ## Put all three on one prompt
 
-```sh
-COMPARE_MODELS="meta:muse-wonder-full-1.0,codex:$BENCH_CODEX_MODEL,claude-code:claude-sonnet-5-5" ./run-muse --minimal --compare custom --repeat 3 "Write primes.py in the current folder. Print the count of prime numbers below 100000. Run it and report the count."
-```
+> **Cost warning.** This one command is nine runs, and some of them bill an API key. Three Claude Code legs definitely do. The three Codex legs bill a key too if Codex is signed in that way, and the three Muse legs spend plan allowance or bill your Muse key. Drop `--repeat 3` for a first look. Nothing asks you to confirm.
 
-Three legs and three rounds start nine runs. Claude Code uses an API key in this benchmark. Codex uses its saved login, which may be a subscription or an API key.
+The Muse leg names Wonder Full, so swap in `muse-wonder-1.0` if your plan hasn't got it.
+
+```sh
+COMPARE_MODELS="meta:muse-wonder-full-1.0,codex:$BENCH_CODEX_MODEL,claude-code:claude-sonnet-5-5" meta-benchmark --minimal --compare custom --repeat 3 "Write primes.py in the current folder. Print the count of prime numbers below 100000. Run it and report the count."
+```
 
 Even rounds reverse the order. Compare shows medians over completed runs and keeps failed runs visible. Add `--race` to run the legs together. Concurrent runs share the machine, which can affect wall time.
 
@@ -86,8 +90,11 @@ See [task checks](user-guide.md#run-a-suite-and-check-the-work) for a small offl
 }
 ```
 
+> **Cost warning.** This manifest runs nine prompts. Three Claude Code legs bill an API key, three Codex legs may bill one, and three Muse legs spend plan allowance or bill your Muse key. The Muse entry names Wonder Full, so swap in `muse-wonder-1.0` if your plan has not got it. Preview it first with `--dry-run`, which labels the paid entries and runs nothing.
+
 ```sh
-./run-muse --suite path/to/manifest.json
+meta-benchmark --suite path/to/manifest.json --dry-run
+meta-benchmark --suite path/to/manifest.json
 ```
 
 A suite needs an entry for each provider. It appears in Runs. Use `--compare` for a grouped Compare set. The two flags cannot be combined.
@@ -100,7 +107,7 @@ Dry-run labels Codex entries `MAY BE PAID` without querying login. Its concurren
 
 Each run starts a fresh, ephemeral session in `muse-runs/<run id>/workspace/`. It pins the OpenAI provider and uses the workspace-write sandbox without approval prompts. Execpolicy rules stay in place.
 
-Full mode uses normal Codex context discovery. The workspace is inside this benchmark's Git root, so Codex loads any `AGENTS.md` in your checkout alongside global guidance. A fresh clone has none, because this project's own `AGENTS.md` is not in the repository. Use `--minimal` for the stripped-context comparison. It ignores user config and applies these 13 overrides:
+Full mode uses normal Codex context discovery. That matters more than it sounds like it should. The workspace sits inside whatever folder you ran the binary from, so Codex loads an `AGENTS.md` from that folder or its parents, alongside global guidance. Run it inside a project with strong agent rules and you've benchmarked those rules too. A fresh folder avoids the question. Use `--minimal` for the stripped-context comparison. It ignores user config and applies these 13 overrides:
 
 ```toml
 project_doc_max_bytes = 0
@@ -120,8 +127,8 @@ web_search = "disabled"
 
 The settings target automatic instructions, memories, skills and integrations. Normal sandbox read permissions and administrator policies still apply. This does not make the three agents' built-in prompts identical.
 
-The exact command, including `--strict-config`, ran successfully on `codex-cli 0.167.0-alpha.4.1`. Local help and the captured run establish compatibility with that alpha version. The public configuration reference does not document every option in the command. Unsupported options fail the run without a weaker fallback.
+The exact command, including `--strict-config`, ran successfully on `codex-cli 0.167.0-alpha.4.1`. Real Codex pairs also ran clean on `codex-cli 0.171.0-alpha.13.2` on 2026-12-01, through the binary bundled in the ChatGPT app. Local help and the captured run establish compatibility with those alpha versions, not with Codex in general. The public configuration reference does not document every option in the command. Unsupported options fail the run without a weaker fallback.
 
-The real run on 2026-11-12 returned `pong`. Its stream is in `tests/fixtures/codex-exec-captured.jsonl`, with capture metadata alongside it. Only the thread ID was replaced. It verifies the successful turn and usage format, not live tool execution or every failure path.
+The real run on 2026-11-12 returned `pong`. Its stream is in the repo at `tests/fixtures/codex-exec-captured.jsonl`, with capture metadata alongside it. Only the thread ID was replaced. It verifies the successful turn and usage format, not live tool execution or every failure path.
 
 See the official [execution guide](https://learn.chatgpt.com/docs/non-interactive-mode), [authentication guide](https://learn.chatgpt.com/docs/auth), [instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) for their documented behavior.
