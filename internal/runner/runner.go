@@ -520,6 +520,14 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, opts Options) (re
 	if err != nil {
 		return report.Report{}, err
 	}
+	if opts.Timeout != nil && *opts.Timeout < 1 {
+		return report.Report{}, fmt.Errorf("timeout must be at least 1 second")
+	}
+	if provider == "anthropic" {
+		if _, err := AnthropicMaxTokens(); err != nil {
+			return report.Report{}, err
+		}
+	}
 	timeout := DefaultTimeout(provider)
 	if opts.Timeout != nil {
 		timeout = *opts.Timeout

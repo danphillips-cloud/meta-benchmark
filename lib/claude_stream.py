@@ -23,8 +23,12 @@ def _input_with_cache(usage):
     return sum(parts)
 
 
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
 def _content_blocks(event):
-    content = (event.get("message") or {}).get("content")
+    content = _dict(event.get("message")).get("content")
     return content if isinstance(content, list) else []
 
 
@@ -50,7 +54,7 @@ def feed_live_event(tracker, event):
     tracker["seen_any"] = True
     etype = event.get("type")
     if etype == "assistant":
-        msg = event.get("message") or {}
+        msg = _dict(event.get("message"))
         # Claude Code emits a "<synthetic>" message to carry an error.
         # It is not a model call and holds no real tool work.
         if msg.get("model") == "<synthetic>":
@@ -65,7 +69,7 @@ def feed_live_event(tracker, event):
             return None
         if mid:
             tracker["ids"].add(mid)
-        usage = msg.get("usage") or {}
+        usage = _dict(msg.get("usage"))
         tracker["usage_model"] = msg.get("model") \
             or tracker["usage_model"]
         # Meta's endpoint sends all-zero per-call usage. A real call
@@ -139,7 +143,7 @@ def _parse_events(events):
               "api_error_status": None,
               "live_state": tracker_live_state(tracker)}
     if result:
-        usage = result.get("usage") or {}
+        usage = _dict(result.get("usage"))
         parsed.update({
             "session_id": result.get("session_id") or session_id,
             "reply": result.get("result") or "",
@@ -155,7 +159,7 @@ def _parse_events(events):
                 "cached_tokens": usage.get("cache_read_input_tokens"),
             },
         })
-        models = list((result.get("modelUsage") or {}).keys())
+        models = list(_dict(result.get("modelUsage")).keys())
         if models and not parsed["usage_model"]:
             parsed["usage_model"] = models[0]
     return parsed
@@ -165,9 +169,11 @@ def _events_from_lines(stamped):
     events = []
     for arrival, line in stamped:
         try:
-            events.append((arrival, json.loads(line)))
+            event = json.loads(line)
         except Exception:
             continue
+        if isinstance(event, dict):
+            events.append((arrival, event))
     return events
 
 

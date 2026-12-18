@@ -828,8 +828,19 @@ export function gripPositions(winX, winW, x, w) {
 // newer request was issued can be dropped.
 export function latestOnly() {
   let latest = 0;
+  let inFlight = 0;
   return {
-    take() { latest += 1; return latest; },
+    // A poll (poll true) is skipped while any request is already
+    // running, so a server slower than the poll interval doesn't
+    // have every response superseded before it lands. An explicit
+    // request, like opening a run, always goes out and wins.
+    take(poll = false) {
+      if (poll && inFlight > 0) return null;
+      inFlight += 1;
+      latest += 1;
+      return latest;
+    },
+    finish() { inFlight = Math.max(0, inFlight - 1); },
     isCurrent(token) { return token === latest; },
   };
 }
@@ -898,12 +909,14 @@ export function chartDatum(s, selectedId) {
   const wall = s.wall_ms == null ? null : s.wall_ms;
   const hasModel = s.model_ms != null && s.model_ms > 0 && wall != null;
   const modelMs = hasModel ? Math.min(s.model_ms, wall) : 0;
-  const overMs = wall == null ? 0
-    : (s.model_ms != null && s.overhead_ms != null ? Math.max(0, s.overhead_ms) : Math.max(0, wall - modelMs));
+  // Overhead stays null unless the server recorded it. A Codex
+  // run has a wall and nothing else, and wall minus nothing
+  // would invent an overhead bar the log never measured.
+  const overMs = wall == null || s.overhead_ms == null ? null : Math.max(0, s.overhead_ms);
   return {
     run_id: s.run_id, at: s.at, time: timeHM(s.at),
-    wall_ms: wall, model_ms: s.model_ms ?? null, overhead_ms: wall == null ? null : overMs,
-    model_s: modelMs / 1000, overhead_s: overMs / 1000,
+    wall_ms: wall, model_ms: s.model_ms ?? null, overhead_ms: overMs,
+    model_s: modelMs / 1000, overhead_s: (overMs ?? 0) / 1000,
     status: s.status || "unknown",
     provider: s.provider || "?", model: s.model || "?",
     prompt: s.prompt || "",
@@ -1071,12 +1084,22 @@ export function selectedRunFacts(data) {
   const d = data || {};
   const sel = (d.sessions || []).find((s) => s.run_id === d.selected) || {};
   const events = d.events || [];
-  const wires = events.map((e) => e["wire_ms"]).filter((v) => v != null);
+  const wires = events.map((e) => e["wire_ms"] ?? null);
   const hasEvents = events.length > 0;
+  // Strict, like the server: a total needs every call. One
+  // missing call time makes the sum unknown, never quietly low.
+  // A clean call records no stall, so stalled time is complete
+  // when every retried call carries its stall.
+  const complete = (values) => values.length > 0 && values.every((v) => v != null);
+  const retries = events.map((e) => e["retries"] ?? null);
+  const retryTotal = complete(retries) ? retries.reduce((a, v) => a + v, 0) : null;
+  const stalledTotal = retryTotal != null
+    && events.every((e) => !e["retries"] || e["stalled_ms"] != null)
+    ? events.reduce((a, e) => a + (e["stalled_ms"] ?? 0), 0) : null;
   // A model note means the server found overlapping calls, so the
   // summed call time is not this run's. Never fall back to it.
   const modelTotal = hasEvents && !d.model_note
-    ? (d.model_ms ?? (wires.length ? wires.reduce((a, b) => a + b, 0) : null))
+    ? (d.model_ms ?? (complete(wires) ? wires.reduce((a, b) => a + b, 0) : null))
     : null;
   // A run with no call events (Muse logged no model call) still has
   // a recorded wall time. A running run has none until it finishes.
@@ -1096,7 +1119,7 @@ export function selectedRunFacts(data) {
     !line.startsWith("Model time was") && !line.startsWith("Tools ran")
     && !line.startsWith("Waited") && !line.includes(" retried "));
   return {
-    sel, events, hasEvents, modelTotal, wall, split, provider,
+    sel, events, hasEvents, modelTotal, retryTotal, stalledTotal, wall, split, provider,
     isRunning, baseline, whatLines, diag, detailLines,
   };
 }
@@ -1987,8 +2010,10 @@ export function reproPack(data) {
       + "The prompt and every recorded number are in this pack.");
   } else {
     const parts = ["./run-muse"];
-    if (provider) parts.push("--provider " + provider);
-    if (model) parts.push("--model " + model);
+    // The pack gets shared and pasted, so provider and model get
+    // the same shell quoting as the prompt.
+    if (provider) parts.push('--provider "' + shellPrompt(provider) + '"');
+    if (model) parts.push('--model "' + shellPrompt(model) + '"');
     if (context === "minimal") parts.push("--minimal");
     parts.push('"' + shellPrompt(prompt) + '"');
     lines.push("    " + parts.join(" "), "");

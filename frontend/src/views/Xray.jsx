@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React from "react";
 import { fmt, perCallSeries, shortText, xrayFirstLanes, xrayHeadline, xrayLaneName, xrayLines, xraySeries } from "../format.js";
 
 function segTitle(laneGroup) {
@@ -9,15 +9,10 @@ function segTitle(laneGroup) {
 }
 
 export default function Xray({ data }) {
-  const runId = data.selected || "";
-  const series = useMemo(
-    () => xraySeries(data.xray),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runId]);
-  const tokens = useMemo(
-    () => perCallSeries(data.events, data.provider),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runId]);
+  // No snapshot here. X-ray has no playback to protect, so a
+  // running run shows new traces as each poll delivers them.
+  const series = xraySeries(data.xray);
+  const tokens = perCallSeries(data.events, data.provider);
   const head = xrayHeadline(series);
   const lines = xrayLines(series);
   const maxTotal = Math.max(0, ...series.steps.map((s) => s.total_bytes || 0));

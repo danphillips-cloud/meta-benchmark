@@ -618,6 +618,23 @@ test("latestOnly: only the newest request token is current", () => {
   assert.deepEqual(applied, ["B"]);
 });
 
+test("latestOnly: polls skip while a request runs, explicit requests win", () => {
+  const guard = latestOnly();
+  const poll = guard.take(true);
+  assert.notEqual(poll, null);
+  // A slow server doesn't lose every response to the next poll.
+  assert.equal(guard.take(true), null);
+  assert.equal(guard.isCurrent(poll), true);
+  // Opening a run still goes out at once and supersedes the poll.
+  const explicit = guard.take();
+  assert.equal(guard.isCurrent(explicit), true);
+  assert.equal(guard.take(true), null);
+  guard.finish();
+  assert.equal(guard.take(true), null);
+  guard.finish();
+  assert.notEqual(guard.take(true), null);
+});
+
 test("brushKey: arrows nudge one run, Home and End jump, handles never cross", () => {
   assert.deepEqual(brushKey([5, 10], "left", "ArrowLeft", 30), [4, 10]);
   assert.deepEqual(brushKey([5, 10], "left", "ArrowRight", 30), [6, 10]);
@@ -847,6 +864,13 @@ test("no invented zeros: null model time stays null and medians skip it", () => 
   assert.equal(median([0]), 0);
   const d = chartData([S({ run_id: "x", wall_ms: 900, model_ms: null, overhead_ms: null })], null);
   assert.equal(d[0].model_ms, null);
+  // Wall minus nothing isn't overhead, so no bar and a dash.
+  assert.equal(d[0].overhead_ms, null);
+  assert.equal(d[0].overhead_s, 0);
+  assert.equal(fmtSec(d[0].overhead_ms), "–");
+  // Recorded overhead survives, even beside a missing model time.
+  const kept = chartData([S({ wall_ms: 900, model_ms: null, overhead_ms: 100 })], null);
+  assert.equal(kept[0].overhead_ms, 100);
   assert.equal(fmtSec(d[0].model_ms), "–");
   const zero = chartData([S({ run_id: "y", wall_ms: 900, model_ms: 0, overhead_ms: 900 })], null);
   assert.equal(zero[0].model_ms, 0);
@@ -1441,6 +1465,32 @@ test("selectedRunFacts: a run with no calls keeps its recorded wall", () => {
   assert.equal(selectedRunFacts({ selected: "r2", sessions: live, events: [], wall_ms: 900 }).wall, null);
 });
 
+test("selectedRunFacts: sums need every call, never a partial total", () => {
+  const events = [
+    { ...E(2000, 500, 0, 5), retries: 0, stalled_ms: null },
+    { ...E(1000, 300, 0, 3), retries: 1, stalled_ms: 400 },
+  ];
+  const whole = selectedRunFacts(PAYLOAD({ model_ms: null, events }));
+  assert.equal(whole.modelTotal, 3000);
+  assert.equal(whole.retryTotal, 1);
+  // A clean call has no stall to add, so 400 is complete.
+  assert.equal(whole.stalledTotal, 400);
+  const noWire = selectedRunFacts(PAYLOAD({ model_ms: null,
+    events: [{ ...events[0], wire_ms: null }, events[1]] }));
+  assert.equal(noWire.modelTotal, null);
+  const noRetries = selectedRunFacts(PAYLOAD({
+    events: [{ ...events[0], retries: null }, events[1]] }));
+  assert.equal(noRetries.retryTotal, null);
+  assert.equal(noRetries.stalledTotal, null);
+  const noStall = selectedRunFacts(PAYLOAD({
+    events: [events[0], { ...events[1], stalled_ms: null }] }));
+  assert.equal(noStall.retryTotal, 1);
+  assert.equal(noStall.stalledTotal, null);
+  assert.equal(selectedRunFacts({}).retryTotal, null);
+  // The server's own model total still wins when it sent one.
+  assert.equal(selectedRunFacts(PAYLOAD({ events: [{ ...events[0], wire_ms: null }] })).modelTotal, 188550);
+});
+
 test("reproPack: embeds the card body, full prompt and full reply", () => {
   const pack = reproPack(PAYLOAD());
   assert.match(pack, /^# Repro pack: 20261025-100503-bc9687/m);
@@ -1455,7 +1505,7 @@ test("reproPack: embeds the card body, full prompt and full reply", () => {
 
 test("reproPack: rerun command rebuilt from recorded fields only", () => {
   const pack = reproPack(PAYLOAD());
-  assert.ok(pack.includes('./run-muse --provider meta --model muse-wonder-full-1.0 "what is 2+2"'));
+  assert.ok(pack.includes('./run-muse --provider "meta" --model "muse-wonder-full-1.0" "what is 2+2"'));
   assert.ok(!pack.includes("--minimal"));
   assert.ok(!pack.includes("/Users/"));
   assert.ok(!pack.includes("muse exec"));
@@ -1472,6 +1522,10 @@ test("reproPack: rerun command rebuilt from recorded fields only", () => {
     ...base,
     sessions: [{ ...base.sessions[0], context_mode: "interactive" }],
   });
+  // Hostile provider and model stay inside their quotes.
+  const hostile = reproPack(PAYLOAD({ provider: "meta; rm -rf ~ #", model: 'm $(id) "x"' }));
+  assert.ok(hostile.includes('--provider "meta; rm -rf ~ #"'));
+  assert.ok(hostile.includes('--model "m \\$(id) \\"x\\""'));
   assert.match(watched, /interactive session/);
   assert.ok(!watched.includes("./run-muse --provider"));
 });

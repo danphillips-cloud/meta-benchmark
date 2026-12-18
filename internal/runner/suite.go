@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -56,6 +57,10 @@ func readSuiteData(path string) (any, error) {
 		}
 		return nil, fmt.Errorf("cannot read suite file %s: %v", path, err)
 	}
+	return decodeSuiteData(path, data)
+}
+
+func decodeSuiteData(path string, data []byte) (any, error) {
 	if !isValidUTF8(data) {
 		return nil, fmt.Errorf("suite file %s is not valid UTF-8 text", path)
 	}
@@ -135,8 +140,31 @@ func exactInt(v any) (int64, bool) {
 	return 0, false
 }
 
+func rejectUnknown(m map[string]any, where string, allowed ...string) error {
+	known := map[string]bool{}
+	for _, k := range allowed {
+		known[k] = true
+	}
+	var unknown []string
+	for k := range m {
+		if !known[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return fmt.Errorf("%s has unknown key(s): %s. Check the spelling", where, strings.Join(unknown, ", "))
+	}
+	return nil
+}
+
 func suiteEntries(data any, path string) ([]SuiteEntry, error) {
 	root, _ := data.(map[string]any)
+	if root != nil {
+		if err := rejectUnknown(root, "suite file", "prompts", "settings"); err != nil {
+			return nil, err
+		}
+	}
 	raw, _ := root["prompts"].([]any)
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("suite file needs a non-empty 'prompts' list")
@@ -147,6 +175,10 @@ func suiteEntries(data any, path string) ([]SuiteEntry, error) {
 		entry, ok := item.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("suite entry %d needs non-empty 'name' and 'prompt'", i+1)
+		}
+		if err := rejectUnknown(entry, fmt.Sprintf("suite entry %d", i+1),
+			"name", "prompt", "file", "provider", "model", "minimal", "skip", "timeout_seconds", "checks"); err != nil {
+			return nil, err
 		}
 		name, _ := entry["name"].(string)
 		promptRaw, hasPrompt := entry["prompt"]
@@ -182,7 +214,7 @@ func suiteEntries(data any, path string) ([]SuiteEntry, error) {
 			return nil, fmt.Errorf("suite entry %d needs non-empty 'name' and 'prompt'", i+1)
 		}
 		skip := false
-		if rawSkip, present := entry["skip"]; present && rawSkip != nil {
+		if rawSkip, present := entry["skip"]; present {
 			b, isBool := rawSkip.(bool)
 			if !isBool {
 				return nil, fmt.Errorf("suite entry '%s' needs 'skip' to be true or false", name)
@@ -207,20 +239,33 @@ func suiteEntries(data any, path string) ([]SuiteEntry, error) {
 			return nil, fmt.Errorf("suite entry '%s': %v", name, err)
 		}
 		provider := DefaultProvider()
-		if p, isStr := entry["provider"].(string); isStr && p != "" {
-			provider = p
+		if rawProvider, present := entry["provider"]; present && rawProvider != nil {
+			p, isStr := rawProvider.(string)
+			if !isStr {
+				return nil, fmt.Errorf("suite entry '%s' needs 'provider' to be a string", name)
+			}
+			if p != "" {
+				provider = p
+			}
+		}
+		if err := ValidateProvider(provider); err != nil {
+			return nil, fmt.Errorf("suite entry '%s': %v", name, err)
 		}
 		var model *string
 		if rawModel, present := entry["model"]; present && rawModel != nil {
-			text := fmt.Sprint(rawModel)
-			if s, isStr := rawModel.(string); isStr {
-				text = s
+			text, isStr := rawModel.(string)
+			if !isStr || strings.TrimSpace(text) == "" {
+				return nil, fmt.Errorf("suite entry '%s' needs 'model' to be a non-empty string", name)
 			}
 			model = &text
 		}
 		minimal := false
-		if rawMinimal, present := entry["minimal"]; present {
-			minimal = truthyValue(rawMinimal)
+		if rawMinimal, present := entry["minimal"]; present && rawMinimal != nil {
+			b, isBool := rawMinimal.(bool)
+			if !isBool {
+				return nil, fmt.Errorf("suite entry '%s' needs 'minimal' to be true or false", name)
+			}
+			minimal = b
 		}
 		entries = append(entries, SuiteEntry{
 			Name: name, Prompt: prompt, Provider: provider, Model: model,
@@ -276,7 +321,7 @@ func positiveNumber(value any, key string, whole bool) (*float64, error) {
 		return &f, nil
 	}
 	f, ok := numberValue(value)
-	if !ok || f <= 0 {
+	if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
 		return nil, fmt.Errorf("suite settings need '%s' to be a positive number", key)
 	}
 	return &f, nil
@@ -299,6 +344,29 @@ func LoadManifest(path string) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseManifest(path, data)
+}
+
+// LoadDefaultManifest reads the local default suite when one
+// exists and falls back to the embedded copy only when it does
+// not. A local file that is present but broken still wins, so
+// its error names the file the user meant to run.
+func LoadDefaultManifest(path string, embedded []byte) (*Manifest, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("cannot read suite file %s: %v", path, err)
+		}
+		raw = embedded
+	}
+	data, err := decodeSuiteData(path, raw)
+	if err != nil {
+		return nil, err
+	}
+	return parseManifest(path, data)
+}
+
+func parseManifest(path string, data any) (*Manifest, error) {
 	entries, err := suiteEntries(data, path)
 	if err != nil {
 		return nil, err
@@ -311,6 +379,10 @@ func LoadManifest(path string) (*Manifest, error) {
 			return nil, fmt.Errorf("suite 'settings' must be an object")
 		}
 		rawSettings = settingsMap
+	}
+	if err := rejectUnknown(rawSettings, "suite settings",
+		"concurrency", "timeout_seconds", "repeat", "max_cost_usd", "max_runtime_seconds", "pricing"); err != nil {
+		return nil, err
 	}
 	concurrency := int64(1)
 	if raw, present := rawSettings["concurrency"]; present {
@@ -516,14 +588,16 @@ func pricedText(entry SuiteEntry, rates map[string]Rates) string {
 	case !isPaid(provider):
 		return "plan usage"
 	}
+	// Claude Code's reported figure wins for a non-muse model,
+	// your rates included, so say so rather than promising them.
+	if provider == "claude-code" && !strings.HasPrefix(model, "muse-") {
+		return "cost reported by Claude Code"
+	}
 	if _, ok := PricingFor(model, rates); ok {
 		return "priced at your rates"
 	}
 	if _, listed := pricing.ListPrices[model]; listed {
-		return "priced at Meta list"
-	}
-	if provider == "claude-code" && !strings.HasPrefix(model, "muse-") {
-		return "cost reported by Claude Code"
+		return "priced at Meta list if usage is complete"
 	}
 	return "unpriced"
 }
@@ -742,6 +816,16 @@ func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 	if repeatOpt != nil {
 		repeat = *repeatOpt
 	}
+	if !dryRun {
+		for _, e := range entries {
+			if e.Provider == "anthropic" && !e.Skip {
+				if _, err := AnthropicMaxTokens(); err != nil {
+					return 2, err
+				}
+				break
+			}
+		}
+	}
 	if dryRun {
 		return r.PrintSuitePlan(path, settings, entries, rates, cliTimeout, repeat, resume, fresh), nil
 	}
@@ -858,9 +942,14 @@ func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 	results := map[string]string{}
 	var resultsMu sync.Mutex
 
-	mark := func(key string, record map[string]any) {
+	// recordingFailed stops workers from starting new jobs after
+	// the first recording error. Jobs already in flight finish
+	// and record normally, since their money is already spent.
+	recordCtx, stopRecording := context.WithCancel(context.Background())
+	defer stopRecording()
+	mark := func(key string, record map[string]any) error {
 		if state == nil {
-			return
+			return nil
 		}
 		stateMu.Lock()
 		defer stateMu.Unlock()
@@ -883,12 +972,20 @@ func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 		}
 		record["prior_cost_usd"] = prior
 		state.Entries[key] = record
-		_ = SaveState(path, state)
+		// A lost state write would make resume re-bill finished
+		// entries, so the error stops the suite instead.
+		if err := SaveState(path, state); err != nil {
+			stopRecording()
+			return err
+		}
+		return nil
 	}
 
 	attempt := func(key string, entry SuiteEntry) (string, error) {
 		select {
 		case <-stopCtx.Done():
+			return "not_started", nil
+		case <-recordCtx.Done():
 			return "not_started", nil
 		default:
 		}
@@ -913,9 +1010,11 @@ func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 		if remaining != nil && int(*remaining) < entryTimeout {
 			entryTimeout = int(*remaining)
 		}
-		mark(key, map[string]any{
+		if err := mark(key, map[string]any{
 			"status": "running", "run_id": nil, "cost_usd": nil,
-			"wall_seconds": nil, "updated_at": isoTime(time.Now())})
+			"wall_seconds": nil, "updated_at": isoTime(time.Now())}); err != nil {
+			return "failed", err
+		}
 		attemptCtx := ctx
 		if settings.Concurrency > 1 {
 			attemptCtx = stopCtx
@@ -927,6 +1026,7 @@ func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 			Pricing: rates, Checks: entry.Checks,
 		})
 		if err != nil {
+			stopRecording()
 			return "failed", err
 		}
 		status := reportStatus(rep.Status)
@@ -936,14 +1036,20 @@ func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 			taskStatus = rep.TaskValidation.Status
 		}
 		taskResults[key] = taskStatus
-		if counted := CountedCost(strVal(rep.Model), rep.CostUSD, rep.CostSource); counted != nil {
+		modelName := strVal(rep.Model)
+		if modelName == "" {
+			modelName = entryModel(entry)
+		}
+		counted := CountedCost(modelName, rep.CostUSD, rep.CostSource)
+		if counted != nil {
 			budget.spent += *counted
-		} else if rep.CostUSD == nil {
-			if counted := CountedCost(entryModel(entry), nil, nil); counted != nil {
-				budget.spent += *counted
-			}
 		}
 		stateMu.Unlock()
+		if settings.MaxCostUSD != nil && isPaid(entry.Provider) && counted == nil {
+			printMu.Lock()
+			fmt.Fprintf(out, "Warning: %s finished with no counted cost. The cost budget could not count this run\n", key)
+			printMu.Unlock()
+		}
 		if status == "interrupted" {
 			stopAll()
 		}
@@ -956,12 +1062,14 @@ func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 		if rep.TaskValidation != nil {
 			validation = rep.TaskValidation
 		}
-		mark(key, map[string]any{
+		if err := mark(key, map[string]any{
 			"status": status, "task_validation": validation,
 			"checks": checksToGeneric(entry.Checks), "run_id": strOrNilVal(rep.RunID),
 			"model": strOrNilVal(rep.Model), "cost_usd": floatOrNil(rep.CostUSD),
 			"cost_source": strOrNilVal(rep.CostSource), "wall_seconds": floatOrNil(wallSeconds),
-			"updated_at": isoTime(time.Now())})
+			"updated_at": isoTime(time.Now())}); err != nil {
+			return "failed", err
+		}
 		return status, nil
 	}
 
@@ -1022,9 +1130,11 @@ func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 			}
 			if ctx.Err() != nil && status != "interrupted" {
 				status = "interrupted"
-				mark(item.key, map[string]any{
+				if err := mark(item.key, map[string]any{
 					"status": "interrupted", "run_id": nil, "cost_usd": nil,
-					"wall_seconds": nil, "updated_at": isoTime(time.Now())})
+					"wall_seconds": nil, "updated_at": isoTime(time.Now())}); err != nil {
+					return 1, err
+				}
 			}
 			results[item.key] = status
 			if status == "interrupted" {
@@ -1065,10 +1175,12 @@ func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 			if reason != "" {
 				reasonValue = reason
 			}
-			mark(item.key, map[string]any{
+			if err := mark(item.key, map[string]any{
 				"status": "not_started", "run_id": nil, "cost_usd": nil,
 				"wall_seconds": nil, "reason": reasonValue,
-				"updated_at": isoTime(time.Now())})
+				"updated_at": isoTime(time.Now())}); err != nil {
+				return 1, err
+			}
 		}
 	}
 	if budget.reason != "" {

@@ -36,6 +36,7 @@ type UI struct {
 	OpenBrowser func(url string)
 	KillPID     func(pid int) error
 	PIDAlive    func(pid int) bool
+	Identity    func(pid int) (started, command string)
 }
 
 // URL is the page address.
@@ -48,36 +49,121 @@ func (u *UI) Enabled() bool {
 
 func (u *UI) pidfilePath() string { return filepath.Join(u.DataDir, "server.pid") }
 
-func (u *UI) readPidfile() (int, bool) {
-	data, err := os.ReadFile(u.pidfilePath())
-	if err != nil {
-		return 0, false
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return 0, false
-	}
-	return pid, true
+// pidfileRecord mirrors lib/pidfile.py. Both servers write it
+// after binding the port, and it names how the process started
+// as well as its pid. A bare pid proves nothing once a killed
+// server's pid gets reused.
+type pidfileRecord struct {
+	PID     int    `json:"pid"`
+	Port    int    `json:"port"`
+	Version int    `json:"version"`
+	Started string `json:"started"`
+	Command string `json:"command"`
 }
 
-// WritePidfile records this process as the UI server. The
-// serve entry calls it at startup.
-func WritePidfile(dataDir string) error {
+func readPidfileRecord(path string) (pidfileRecord, bool) {
+	var rec pidfileRecord
+	data, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(data, &rec) != nil {
+		return rec, false
+	}
+	// A pid-only file from an older Go server fails here too.
+	// It never carried enough to prove ownership.
+	if rec.PID <= 0 || rec.Started == "" || rec.Command == "" {
+		return rec, false
+	}
+	return rec, true
+}
+
+// ProcessIdentity reports when pid started and its command
+// line, as the OS gives them now. Either part is empty when the
+// OS won't say, and an empty part never verifies.
+func ProcessIdentity(pid int) (string, string) {
+	proc := fmt.Sprintf("/proc/%d", pid)
+	if stat, err := os.ReadFile(proc + "/stat"); err == nil {
+		text := string(stat)
+		end := strings.LastIndex(text, ")")
+		if end < 0 {
+			return "", ""
+		}
+		// Count fields after the bracketed name, which can hold
+		// spaces. Start time is field 22, index 19 from there.
+		fields := strings.Fields(text[end+1:])
+		cmdline, err := os.ReadFile(proc + "/cmdline")
+		if err != nil || len(fields) <= 19 {
+			return "", ""
+		}
+		command := strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))
+		return fields[19], command
+	}
+	return psField(pid, "lstart"), psField(pid, "command")
+}
+
+func psField(pid int, field string) string {
+	cmd := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", field+"=")
+	// C locale and UTC keep the start time comparable when the
+	// server and the launcher inherited different settings.
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (u *UI) identity(pid int) (string, string) {
+	if u.Identity != nil {
+		return u.Identity(pid)
+	}
+	return ProcessIdentity(pid)
+}
+
+// verifiedPidfilePID returns the pid to signal only when the
+// record names this port and the version the port just answered
+// with, and the pid is still the very process that wrote it.
+func (u *UI) verifiedPidfilePID(version float64) (int, bool) {
+	rec, ok := readPidfileRecord(u.pidfilePath())
+	if !ok || rec.Port != u.Port || float64(rec.Version) != version {
+		return 0, false
+	}
+	started, command := u.identity(rec.PID)
+	if started != rec.Started || command != rec.Command {
+		return 0, false
+	}
+	if !u.pidAlive(rec.PID) {
+		return 0, false
+	}
+	return rec.PID, true
+}
+
+// WritePidfile records this process as the UI server on port.
+// The serve entry calls it after binding, so the record only
+// ever names a process that really held the port.
+func WritePidfile(dataDir string, port int) error {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dataDir, "server.pid"),
-		[]byte(strconv.Itoa(os.Getpid())+"\n"), 0o644)
+	// A preview on another port shares this data dir. It must
+	// not clobber a record whose process is still alive.
+	path := filepath.Join(dataDir, "server.pid")
+	if rec, ok := readPidfileRecord(path); ok && rec.Port != port {
+		if started, command := ProcessIdentity(rec.PID); started == rec.Started && command == rec.Command {
+			return nil
+		}
+	}
+	started, command := ProcessIdentity(os.Getpid())
+	data, err := json.Marshal(pidfileRecord{PID: os.Getpid(), Port: port,
+		Version: server.Version, Started: started, Command: command})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
 // RemovePidfile clears the pidfile when it names this process.
 func RemovePidfile(dataDir string) {
 	path := filepath.Join(dataDir, "server.pid")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	if strings.TrimSpace(string(data)) == strconv.Itoa(os.Getpid()) {
+	if rec, ok := readPidfileRecord(path); ok && rec.PID == os.Getpid() {
 		_ = os.Remove(path)
 	}
 }
@@ -95,8 +181,14 @@ func (u *UI) fetchLogs() (map[string]any, bool) {
 		return nil, false
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
 	var logs map[string]any
 	if json.NewDecoder(resp.Body).Decode(&logs) != nil {
+		return nil, false
+	}
+	if _, ok := logs["version"]; !ok {
 		return nil, false
 	}
 	return logs, true
@@ -119,13 +211,15 @@ func (u *UI) portInUseMessage() string {
 		u.Port, u.Port+1)
 }
 
-func (u *UI) block() {
+func (u *UI) block() { u.blockWith(u.portInUseMessage()) }
+
+func (u *UI) blockWith(message string) {
 	u.blocked = true
 	errOut := u.ErrOut
 	if errOut == nil {
 		errOut = os.Stderr
 	}
-	fmt.Fprintln(errOut, u.portInUseMessage())
+	fmt.Fprintln(errOut, message)
 }
 
 func (u *UI) startServer() error {
@@ -187,13 +281,14 @@ func (u *UI) pidAlive(pid int) bool {
 	return proc.Signal(syscall.Signal(0)) == nil
 }
 
-// restart stops a stale Go server proven ours by the pidfile,
-// then starts a fresh one. A process we did not start is never
-// signalled. The clash is named and left alone.
-func (u *UI) restart() {
-	pid, recorded := u.readPidfile()
-	if !recorded || !u.pidAlive(pid) {
-		u.block()
+// restart stops a stale server the pidfile proves is ours,
+// whichever language wrote it, then starts a fresh one. A
+// process we can't prove is ours is never signalled. The clash
+// is named and left alone.
+func (u *UI) restart(version float64) {
+	pid, proven := u.verifiedPidfilePID(version)
+	if !proven {
+		u.blockWith(fmt.Sprintf("Port %d has a stale log UI that this launcher can't prove it started. Stop that server yourself, or set PORT to another port, e.g. PORT=%d meta-benchmark", u.Port, u.Port+1))
 		return
 	}
 	_ = u.killPID(pid)
@@ -228,7 +323,7 @@ func (u *UI) Ensure() {
 		_ = u.startServer()
 	case versionOf(logs) != server.Version:
 		fmt.Fprintln(out, "Updating the log UI to the current version…")
-		u.restart()
+		u.restart(versionOf(logs))
 	}
 	if u.Enabled() {
 		u.openBrowser(u.URL())

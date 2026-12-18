@@ -14,6 +14,7 @@ the Muse subscription login. Direct API providers use their own key.
 import argparse
 import concurrent.futures
 import json
+import math
 import os
 import re
 import shutil
@@ -37,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).parent / "lib"))
 import muse_log  # noqa: E402
 import pricing as list_pricing  # noqa: E402
 import index_lock  # noqa: E402
+import pidfile  # noqa: E402
 import codex_stream  # noqa: E402
 from claude_stream import (  # noqa: E402,F401
     _input_with_cache, feed_live_event, new_live_tracker, parse_claude_stream,
@@ -99,7 +101,9 @@ DEFAULT_MODEL = os.environ.get("MUSE_MODEL", "muse-wonder-full-1.0")
 DEFAULT_CLAUDE_MODEL = os.environ.get("BENCH_CLAUDE_MODEL", "claude-sonnet-5-5")
 DEFAULT_PROVIDER = os.environ.get("MUSE_PROVIDER", "meta")
 STRIP_ENV = ("META_API_KEY", "MUSE_API_TOKEN", "MODEL_API_KEY", "ANTHROPIC_API_KEY",
+             "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
              "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
+PROVIDERS = ("meta", "echo", "anthropic", "claude-code", "codex")
 # The only Meta models the benchmark shows in the UI and
 # compares by default. Order matches the model picker.
 META_MODELS = ["muse-wonder-1.0", "muse-wonder-full-1.0",
@@ -129,8 +133,18 @@ def default_model(provider):
     return os.environ.get("MUSE_MODEL", DEFAULT_MODEL)
 
 
+def validate_provider(provider):
+    if provider not in PROVIDERS:
+        raise ValueError(f"unknown provider {provider!r} "
+                         f"(valid: {', '.join(PROVIDERS)})")
+    return provider
+
+
 def resolve_model(provider, model=None):
-    """Resolve defaults and reject an unspecified Codex model before work."""
+    """Resolve defaults and reject bad input before work."""
+    validate_provider(provider)
+    if model is not None and not isinstance(model, str):
+        raise ValueError("model must be a string")
     model = model or default_model(provider)
     if provider == "codex":
         if not isinstance(model, str) or not model.strip():
@@ -182,7 +196,7 @@ def harness_version(provider):
     version = None
     try:
         result = subprocess.run(cmd, capture_output=True, text=True,
-                                timeout=5)
+                                timeout=5, env=_clean_env())
         if result.returncode == 0:
             text = (result.stdout or "").strip()
             if text:
@@ -226,14 +240,21 @@ def _pricing_pair(value, where):
     if not isinstance(value, dict):
         raise ValueError(f"pricing in {where} needs input_per_mtok "
                          "and output_per_mtok")
+    unknown = sorted(set(value) - {"input_per_mtok", "output_per_mtok",
+                                   "cached_per_mtok",
+                                   "cache_creation_per_mtok"})
+    if unknown:
+        raise ValueError(f"pricing in {where} has unknown "
+                         f"key(s): {', '.join(unknown)}")
     pair = {}
     for key in ("input_per_mtok", "output_per_mtok", "cached_per_mtok",
                 "cache_creation_per_mtok"):
         if key in ("cached_per_mtok", "cache_creation_per_mtok") and key not in value:
             continue
         rate = value.get(key)
-        if isinstance(rate, bool) \
-                or not isinstance(rate, (int, float)) or rate < 0:
+        if (isinstance(rate, bool)
+                or not isinstance(rate, (int, float))
+                or not math.isfinite(rate) or rate < 0):
             raise ValueError(f"pricing in {where} needs a number at "
                              f"or above zero for '{key}'")
         pair[key] = float(rate)
@@ -413,7 +434,16 @@ def fetch_ui_logs():
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(UI_URL + "api/logs", timeout=2) as resp:
-            return json.loads(resp.read().decode())
+            if resp.status != 200:
+                return None
+            logs = json.loads(resp.read().decode())
+        # Any local app can answer JSON here. Only a versioned
+        # logs payload counts as our page.
+        if not isinstance(logs, dict) \
+                or isinstance(logs.get("version"), bool) \
+                or not isinstance(logs.get("version"), int):
+            return None
+        return logs
     except Exception:
         return None
 
@@ -456,7 +486,10 @@ def start_ui():
 
 def _pids_on_port(port):
     if shutil.which("lsof"):
-        return subprocess.run(["lsof", "-ti", f"tcp:{port}"],
+        # Listeners only. Without this filter lsof also returns
+        # connected browsers, and one browser can block a restart.
+        return subprocess.run(["lsof", "-ti", f"tcp:{port}",
+                               "-sTCP:LISTEN"],
                               capture_output=True, text=True).stdout.split()
     if shutil.which("ss"):
         out = subprocess.run(["ss", "-tlnp", f"sport = :{port}"],
@@ -497,32 +530,60 @@ def ui_enabled():
     return not os.environ.get("RUN_MUSE_NO_UI") and not _ui_blocked
 
 
-def _block_ui():
+def _block_ui(message=None):
     global _ui_blocked
     _ui_blocked = True
-    print(_port_in_use_message(), file=sys.stderr)
+    print(message or _port_in_use_message(), file=sys.stderr)
 
 
-def restart_ui():
-    for pid in _pids_on_port(PORT):
+def _is_our_server(cmdline, cwd):
+    """True only for this checkout's lib/server.py.
+
+    The launcher starts it by absolute path. A hand-started
+    relative lib/server.py counts too, but only from ROOT, so any
+    other server.py sitting in the repo root is left alone.
+    """
+    if str(ROOT / "lib" / "server.py") in cmdline:
+        return True
+    tokens = cmdline.replace("'", " ").replace('"', " ").split()
+    return cwd == str(ROOT) and "lib/server.py" in tokens
+
+
+def restart_ui(version=None):
+    # The shared pidfile proves a server either language started.
+    # The listener check stays as the older proof for a Python
+    # server that predates the pidfile, and it still bounds the
+    # pidfile one. A proven pid that isn't listening here isn't
+    # the stale server, so it stays alone.
+    proven = pidfile.verified(RUNS / "server.pid", PORT, version)
+    pids = _pids_on_port(PORT)
+    if not pids:
+        if not ui_up():
+            start_ui()
+            return
+        _block_ui(_stale_ui_message())
+        return
+    for pid in pids:
         cmdline = _pid_cmdline(pid)
         cwd = _pid_cwd(pid)
-        # ROOT plus a slash, so a sibling checkout such as
-        # meta-benchmark-old/ is never taken for ours.
-        is_ours = "server.py" in cmdline and (
-            str(ROOT) + os.sep in cmdline or cwd == str(ROOT))
-        if is_ours:
+        if _is_our_server(cmdline, cwd) or str(proven) == pid:
             subprocess.run(["kill", pid], capture_output=True)
         else:
-            # A process we did not start is never signalled. Name the
-            # clash and leave it alone.
-            _block_ui()
+            # A process we can't prove is ours is never signalled.
+            # Name the clash and leave it alone.
+            _block_ui(_stale_ui_message())
             return
     for _ in range(20):
         if not ui_up():
             break
         time.sleep(0.25)
     start_ui()
+
+
+def _stale_ui_message():
+    return (f"Port {PORT} has a stale log UI that this launcher can't "
+            f"prove it started. Stop that server yourself, or set PORT "
+            f"to another port, e.g. PORT={PORT + 1} ./run-muse")
 
 
 def ensure_ui():
@@ -540,7 +601,7 @@ def ensure_ui():
         opened = True
     elif logs.get("version") != ui_version():
         print("Updating the log UI to the current version…")
-        restart_ui()
+        restart_ui(logs.get("version"))
         opened = True
     # Open the page on every run, whether or not the server was already
     # up. A page left running from an earlier run never opens a tab
@@ -597,19 +658,38 @@ def run_process(cmd, cwd, env, stdout_path, timeout, input_text=None,
         if input_text is not None:
             threading.Thread(target=writer, daemon=True).start()
 
-        def stop_proc():
+        def kill_group(sig):
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                return proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, sig)
+                return True
+            except (ProcessLookupError, PermissionError):
+                return False
+
+        def reap_group():
+            # Once the leader exits, nothing in its group may keep
+            # writing files or holding the stdout pipe. The stop
+            # path already sent SIGTERM, and a clean exit gets the
+            # same courtesy here before the kill.
+            if not kill_group(signal.SIGTERM):
+                return
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                return proc.wait()
+                    os.killpg(proc.pid, 0)
+                except (ProcessLookupError, PermissionError):
+                    return
+                time.sleep(0.02)
+            kill_group(signal.SIGKILL)
+
+        def stop_proc():
+            kill_group(signal.SIGTERM)
+            try:
+                code = proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                kill_group(signal.SIGKILL)
+                code = proc.wait()
+            reap_group()
+            return code
 
         try:
             deadline = started + timeout if timeout is not None else None
@@ -638,6 +718,11 @@ def run_process(cmd, cwd, env, stdout_path, timeout, input_text=None,
             interrupted = True
             exit_code = stop_proc()
             wall_ms = round((time.monotonic() - started) * 1000)
+        except BaseException:
+            # A watcher that raises must not leave the harness running.
+            stop_proc()
+            raise
+        reap_group()
         read_thread.join(timeout=5)
     return {
         "wall_ms": wall_ms,
@@ -919,6 +1004,21 @@ def parse_checks(value):
     return value
 
 
+def anthropic_max_tokens():
+    raw = os.environ.get("ANTHROPIC_MAX_TOKENS")
+    if raw is None:
+        return 8192
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError("ANTHROPIC_MAX_TOKENS must be a whole "
+                         "number, at least 1")
+    if value < 1:
+        raise ValueError("ANTHROPIC_MAX_TOKENS must be a whole "
+                         "number, at least 1")
+    return value
+
+
 def run_anthropic(prompt, run_dir, model, timeout):
     """One direct Anthropic Messages API call. No agent context."""
     base, api_key = endpoint_for(model)
@@ -926,7 +1026,7 @@ def run_anthropic(prompt, run_dir, model, timeout):
         return _empty_result(
             f"POST {base}/v1/messages",
             error=f"{endpoint_key_name(model)} is not set")
-    max_tokens = int(os.environ.get("ANTHROPIC_MAX_TOKENS", "8192"))
+    max_tokens = anthropic_max_tokens()
     body = json.dumps({"model": model, "max_tokens": max_tokens,
                        "messages": [{"role": "user", "content": prompt}]}).encode()
     req = urllib.request.Request(base + "/v1/messages", data=body, method="POST",
@@ -1270,6 +1370,10 @@ def run_prompt(prompt, provider=DEFAULT_PROVIDER, model=None,
                suite_id=None, suite_prompt=None,
                raced=False, stop_event=None, pricing=None, checks=None):
     model = resolve_model(provider, model)
+    if timeout is not None and timeout < 1:
+        raise ValueError("timeout must be at least 1 second")
+    if provider == "anthropic":
+        anthropic_max_tokens()
     if timeout is None:
         timeout = default_timeout(provider)
     if provider == "codex":
@@ -1668,18 +1772,22 @@ def compare_models_for(mode):
     COMPARE_MODELS. Preset env vars are read at call time so a
     shell or .env change takes effect without an edit here.
     """
-    if mode == "meta":
-        return parse_compare_models(
-            os.environ.get("COMPARE_META", COMPARE_META))
-    if mode == "claude":
-        return parse_compare_models(
-            os.environ.get("COMPARE_CLAUDE", COMPARE_CLAUDE))
-    if mode in ("custom", None):
-        return parse_compare_models(
-            os.environ.get("COMPARE_MODELS", COMPARE_MODELS))
-    raise ValueError(
-        f"unknown compare mode '{mode}' "
-        f"(valid: {', '.join(COMPARE_MODES)})")
+    presets = {"meta": ("COMPARE_META", COMPARE_META),
+               "claude": ("COMPARE_CLAUDE", COMPARE_CLAUDE),
+               "custom": ("COMPARE_MODELS", COMPARE_MODELS),
+               None: ("COMPARE_MODELS", COMPARE_MODELS)}
+    if mode not in presets:
+        raise ValueError(
+            f"unknown compare mode '{mode}' "
+            f"(valid: {', '.join(COMPARE_MODES)})")
+    key, fallback = presets[mode]
+    models = parse_compare_models(os.environ.get(key, fallback))
+    if not models:
+        raise ValueError(f"compare mode '{mode or 'custom'}' has no "
+                         f"models. Check {key}")
+    for provider, _model in models:
+        validate_provider(provider)
+    return models
 
 
 def mode_label(mode):
@@ -1747,6 +1855,8 @@ def run_compare(prompt, mode, minimal, timeout, repeat, race=False):
     comparison_id = uuid.uuid4().hex[:8]
     models = [(provider, resolve_model(provider, model))
               for provider, model in compare_models_for(mode)]
+    if any(provider == "anthropic" for provider, _ in models):
+        anthropic_max_tokens()
     verb = "Racing" if race and len(models) > 1 else "Comparing"
     print(f"{verb} {len(models)} model(s), {repeat} round(s), "
           f"set {comparison_id}")
@@ -1811,7 +1921,23 @@ def _read_suite_data(path):
         raise ValueError(f"suite file {path} is not valid JSON")
 
 
+_SUITE_KEYS = {"prompts", "settings"}
+_SUITE_SETTING_KEYS = {"concurrency", "timeout_seconds", "repeat",
+                       "max_cost_usd", "max_runtime_seconds", "pricing"}
+_SUITE_ENTRY_KEYS = {"name", "prompt", "file", "provider", "model",
+                     "minimal", "skip", "timeout_seconds", "checks"}
+
+
+def _reject_unknown(keys, allowed, where):
+    unknown = sorted(set(keys) - allowed)
+    if unknown:
+        raise ValueError(f"{where} has unknown key(s): "
+                         f"{', '.join(unknown)}. Check the spelling")
+
+
 def _suite_entries(data, path):
+    if isinstance(data, dict):
+        _reject_unknown(data, _SUITE_KEYS, "suite file")
     raw = data.get("prompts") if isinstance(data, dict) else None
     if not isinstance(raw, list) or not raw:
         raise ValueError("suite file needs a non-empty 'prompts' list")
@@ -1821,6 +1947,8 @@ def _suite_entries(data, path):
         if not isinstance(entry, dict):
             raise ValueError(f"suite entry {i + 1} needs non-empty "
                              "'name' and 'prompt'")
+        _reject_unknown(entry, _SUITE_ENTRY_KEYS,
+                        f"suite entry {i + 1}")
         name = entry.get("name")
         prompt = entry.get("prompt")
         prompt_file = entry.get("file")
@@ -1872,11 +2000,30 @@ def _suite_entries(data, path):
             checks = parse_checks(entry.get("checks"))
         except ValueError as error:
             raise ValueError(f"suite entry '{name}': {error}") from error
+        provider = entry.get("provider")
+        if provider is None or provider == "":
+            provider = DEFAULT_PROVIDER
+        if not isinstance(provider, str):
+            raise ValueError(f"suite entry '{name}' needs 'provider' "
+                             "to be a string")
+        try:
+            validate_provider(provider)
+        except ValueError as error:
+            raise ValueError(f"suite entry '{name}': {error}") from error
+        model = entry.get("model")
+        if model is not None and (not isinstance(model, str)
+                                  or not model.strip()):
+            raise ValueError(f"suite entry '{name}' needs 'model' to "
+                             "be a non-empty string")
+        minimal = entry.get("minimal")
+        if minimal is not None and not isinstance(minimal, bool):
+            raise ValueError(f"suite entry '{name}' needs 'minimal' "
+                             "to be true or false")
         entries.append({
             "name": name, "prompt": prompt,
-            "provider": entry.get("provider") or DEFAULT_PROVIDER,
-            "model": entry.get("model"),
-            "minimal": bool(entry.get("minimal")),
+            "provider": provider,
+            "model": model,
+            "minimal": bool(minimal),
             "skip": skip, "timeout_seconds": entry_timeout,
             "checks": checks,
         })
@@ -1900,7 +2047,8 @@ def _positive_number(value, key, whole=False):
     if value is None:
         return None
     bad = isinstance(value, bool) \
-        or not isinstance(value, int if whole else (int, float))
+        or not isinstance(value, int if whole else (int, float)) \
+        or (not whole and not math.isfinite(value))
     if bad or (value < 1 if whole else value <= 0):
         raise ValueError(f"suite settings need '{key}' to be a "
                          "positive number")
@@ -1923,6 +2071,7 @@ def load_manifest(path):
         raw = {}
     if not isinstance(raw, dict):
         raise ValueError("suite 'settings' must be an object")
+    _reject_unknown(raw, _SUITE_SETTING_KEYS, "suite settings")
     concurrency = raw.get("concurrency", 1)
     if isinstance(concurrency, bool) \
             or not isinstance(concurrency, int) \
@@ -2042,12 +2191,14 @@ def _priced_text(entry, pricing):
         return "bills nothing"
     if provider not in PAID_PROVIDERS:
         return "plan usage"
+    # Claude Code's reported figure wins for a non-muse model,
+    # your rates included, so say so rather than promising them.
+    if provider == "claude-code" and not str(model or "").startswith("muse-"):
+        return "cost reported by Claude Code"
     if pricing_for(model, pricing):
         return "priced at your rates"
     if model in list_pricing.LIST_PRICES:
-        return "priced at Meta list"
-    if provider == "claude-code" and not model.startswith("muse-"):
-        return "cost reported by Claude Code"
+        return "priced at Meta list if usage is complete"
     return "unpriced"
 
 
@@ -2153,6 +2304,9 @@ def run_suite(path, timeout=None, repeat=None, dry_run=False,
     pricing.update(settings["pricing"])
     if repeat is None:
         repeat = settings["repeat"] or 3
+    if not dry_run and any(e["provider"] == "anthropic"
+                           and not e["skip"] for e in entries):
+        anthropic_max_tokens()
     if dry_run:
         return print_suite_plan(path, settings, entries, pricing,
                                 timeout, repeat, resume, fresh=fresh)
@@ -2262,10 +2416,16 @@ def run_suite(path, timeout=None, repeat=None, dry_run=False,
         with state_lock:
             task_results[key] = (report.get("task_validation") or {}).get(
                 "status", "not_checked")
-            budget["spent"] += counted_cost(
+            counted = counted_cost(
                 report.get("model") or _entry_model(entry),
                 report.get("cost_usd"),
-                report.get("cost_source")) or 0
+                report.get("cost_source"))
+            budget["spent"] += counted or 0
+        if settings.get("max_cost_usd") is not None \
+                and entry["provider"] in PAID_PROVIDERS and counted is None:
+            with _PRINT_LOCK:
+                print(f"Warning: {key} finished with no counted cost. "
+                      "The cost budget could not count this run", flush=True)
         if report["status"] == "interrupted":
             stop_event.set()
         mark(key, {"status": report["status"],
@@ -2414,12 +2574,19 @@ def handle_command(line, state):
                 "claude (Meta vs Claude), custom (COMPARE_MODELS)\n"
                 "Ctrl+C stops a run and records it as interrupted."}
     if text == "/mode":
-        return {"action": "message", "mode": mode,
-                "text": describe_mode(mode)}
+        try:
+            described = describe_mode(mode)
+        except ValueError as e:
+            described = str(e)
+        return {"action": "message", "mode": mode, "text": described}
     if text.startswith("/mode "):
         wanted = text[len("/mode "):].strip()
         if wanted in ("single",) + COMPARE_MODES:
-            text_out = describe_mode(wanted)
+            try:
+                text_out = describe_mode(wanted)
+            except ValueError as e:
+                return {"action": "message", "mode": mode,
+                        "text": str(e)}
             if wanted == "claude":
                 notices = []
                 for m_provider, m_model in compare_models_for("claude"):
@@ -2517,8 +2684,13 @@ def main():
     repeat = args.repeat if args.repeat is not None else 1
     if (mode is not None or args.suite is not None) and repeat < 1:
         parser.error("--repeat must be at least 1")
+    if args.timeout is not None and args.timeout < 1:
+        parser.error("--timeout must be at least 1 second")
     try:
         env_pricing()
+        validate_provider(args.provider)
+        if args.provider == "anthropic" and args.suite is None:
+            anthropic_max_tokens()
         if args.suite is None and args.watch is None and not args.retro:
             if mode is not None:
                 for provider, model in compare_models_for(mode):

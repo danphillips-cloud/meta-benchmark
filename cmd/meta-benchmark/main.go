@@ -76,6 +76,7 @@ type cliArgs struct {
 	retro        bool
 	suite        bool
 	suitePath    string
+	suiteDefault bool
 	dryRun       bool
 	resume       bool
 	fresh        bool
@@ -124,6 +125,9 @@ func parseArgs(argv []string) (cliArgs, string, int) {
 			n, err := strconv.Atoi(v)
 			if err != nil {
 				return args, fmt.Sprintf("meta-benchmark: error: argument --timeout: invalid int value: %q", v), 2
+			}
+			if n < 1 {
+				return args, "meta-benchmark: error: --timeout must be at least 1 second", 2
 			}
 			args.timeout = &n
 		case "--compare":
@@ -174,11 +178,12 @@ func parseArgs(argv []string) (cliArgs, string, int) {
 		case "--suite", "--manifest":
 			args.suite = true
 			args.suitePath = runner.SuiteDefaultName
+			args.suiteDefault = true
 			if hasEq {
-				args.suitePath = eqValue
+				args.suitePath, args.suiteDefault = eqValue, false
 			} else if i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "--") {
 				i++
-				args.suitePath = argv[i]
+				args.suitePath, args.suiteDefault = argv[i], false
 			}
 		case "--help", "-h":
 			return args, usageText, 0
@@ -272,13 +277,19 @@ func run(argv []string) int {
 		fmt.Fprintln(os.Stderr, msg)
 		return code
 	}
+	dataDir := runner.ResolveDataDir()
+	// Dotenv comes first, so MUSE_PROVIDER there counts for
+	// single runs the way it already did for suite entries.
+	runner.LoadDefaultDotenv(dataDir)
 	provider := args.provider
 	if provider == "" {
 		provider = runner.DefaultProvider()
 	}
-
-	dataDir := runner.ResolveDataDir()
-	runner.LoadDefaultDotenv(dataDir)
+	if err := runner.ValidateProvider(provider); err != nil {
+		msg, code := cliError("%s", err)
+		fmt.Fprintln(os.Stderr, msg)
+		return code
+	}
 	if warning := runner.DataDirWarning(dataDir,
 		runner.IsWSL(os.Getenv, readOSReleaseForCLI())); warning != "" {
 		fmt.Fprintln(os.Stderr, warning)
@@ -334,7 +345,15 @@ func run(argv []string) int {
 	defer signal.Stop(sigCh)
 
 	if args.suite {
-		manifest, err := runner.LoadManifest(args.suitePath)
+		// Only a bare --suite gets the embedded default. A file
+		// the user named must exist, even under the default name.
+		load := runner.LoadManifest
+		if args.suiteDefault {
+			load = func(path string) (*runner.Manifest, error) {
+				return runner.LoadDefaultManifest(path, webui.DefaultSuite())
+			}
+		}
+		manifest, err := load(args.suitePath)
 		if err != nil {
 			msg, code := cliError("%s", err)
 			fmt.Fprintln(os.Stderr, msg)
@@ -382,12 +401,19 @@ func run(argv []string) int {
 
 	if args.watch {
 		ctx, cancel := runContext(sigCh)
-		r.RunWatch(ctx, args.watchSession)
+		err := r.RunWatch(ctx, args.watchSession)
 		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 		return 0
 	}
 	if args.retro {
-		r.RunRetro()
+		if err := r.RunRetro(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 		return 0
 	}
 
@@ -528,7 +554,7 @@ func runServe() int {
 		return 1
 	}
 	srv.SetPort(port)
-	if err := runner.WritePidfile(dataDir); err != nil {
+	if err := runner.WritePidfile(dataDir, port); err != nil {
 		fmt.Fprintln(os.Stderr, "Could not write the server pidfile:", err)
 	}
 	defer runner.RemovePidfile(dataDir)

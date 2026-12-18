@@ -139,12 +139,13 @@ func (s *Server) logRecords(path string) ([]muselog.Record, bool) {
 	return records, true
 }
 
-func (s *Server) liveCalls(sessionID string) ([]muselog.Call, []muselog.TimelineRow) {
+func (s *Server) liveCalls(sessionID string, run runMap) ([]muselog.Call, []muselog.TimelineRow) {
 	path, ok := s.liveSessionLog(sessionID)
 	if !ok {
 		return nil, nil
 	}
 	records, found := s.logRecords(path)
+	records, found = scopedRecords(run, records, found)
 	if !found {
 		return nil, nil
 	}

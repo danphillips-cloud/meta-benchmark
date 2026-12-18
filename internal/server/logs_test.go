@@ -293,3 +293,103 @@ func TestClaudeLiveFromEventsFileAndCacheInvalidation(t *testing.T) {
 		t.Errorf("claude live calls = %v", moved["events"])
 	}
 }
+
+func TestTurnRunsKeepTheirOwnLogData(t *testing.T) {
+	dataDir := t.TempDir()
+	run := func(id string, turn any, wall int) string {
+		body, _ := json.Marshal(map[string]any{
+			"run_id": id, "at": "2026-01-01T00:00:00+00:00", "prompt": "fake",
+			"model": "fake-model-1", "provider": "muse-retro",
+			"session_id": "fake-turns", "turn_index": turn,
+			"outcome_recorded": true, "context_mode": "interactive",
+			"status": "completed", "wall_ms": wall, "exit_code": nil,
+			"reply": "ok", "metrics_unavailable": false, "error": nil,
+			"calls": []map[string]any{{"duration_ms": 5000, "input_tokens": 100,
+				"output_tokens": 10, "retries": 0, "stalled_ms": nil}},
+		})
+		return string(body)
+	}
+	lines := run("turn-one", 1, 7300) + "\n" + run("turn-two", 2, 5800) + "\n" +
+		run("turn-missing", 3, 5800) + "\n" + run("turn-none", nil, 5800) + "\n"
+	writeFile(t, filepath.Join(dataDir, "index.jsonl"), lines)
+	setupSession(t, "fake-turns", "session-turns.jsonl")
+	srv := New(Config{DataDir: dataDir, WebFS: testWebFS()})
+	// Stored calls carry no retry data, so these came from the log.
+	type view struct {
+		Events []struct {
+			Retries   float64  `json:"retries"`
+			StalledMS *float64 `json:"stalled_ms"`
+		} `json:"events"`
+		Xray []struct {
+			TotalBytes float64 `json:"total_bytes"`
+		} `json:"xray"`
+		Intervals struct {
+			Intervals []struct {
+				Name string `json:"name"`
+			} `json:"intervals"`
+		} `json:"intervals"`
+		Split map[string]*float64 `json:"time_split"`
+	}
+	read := func(id string) view {
+		body, err := json.Marshal(srv.ReadLogs(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v view
+		if err := json.Unmarshal(body, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	one, two := read("turn-one"), read("turn-two")
+	if one.Events[0].Retries != 1 || one.Events[0].StalledMS == nil || *one.Events[0].StalledMS != 1000 {
+		t.Errorf("turn 1 retry = %+v", one.Events[0])
+	}
+	if two.Events[0].Retries != 0 || two.Events[0].StalledMS != nil {
+		t.Errorf("turn 2 inherited turn 1's retry: %+v", two.Events[0])
+	}
+	if len(one.Xray) != 1 || one.Xray[0].TotalBytes != 1000 ||
+		len(two.Xray) != 1 || two.Xray[0].TotalBytes != 2000 {
+		t.Errorf("xray = %+v / %+v", one.Xray, two.Xray)
+	}
+	if len(one.Intervals.Intervals) != 2 || len(two.Intervals.Intervals) != 1 ||
+		two.Intervals.Intervals[0].Name != "TurnTwoTool" {
+		t.Errorf("intervals = %+v / %+v", one.Intervals, two.Intervals)
+	}
+	if one.Split["tool_ms"] == nil || *one.Split["tool_ms"] != 1500 ||
+		two.Split["tool_ms"] == nil || *two.Split["tool_ms"] != 500 ||
+		two.Split["muse_ms"] == nil || *two.Split["muse_ms"] != 300 {
+		t.Errorf("splits = %v / %v", one.Split, two.Split)
+	}
+	// A turn the log can't show gets no log merge at all.
+	for _, id := range []string{"turn-missing", "turn-none"} {
+		v := read(id)
+		if len(v.Xray) != 0 || len(v.Intervals.Intervals) != 0 || v.Split["tool_ms"] != nil {
+			t.Errorf("%s merged the whole session: %+v", id, v)
+		}
+	}
+}
+
+func TestReadPathsRejectIDsDeleteWouldReject(t *testing.T) {
+	for _, bad := range []string{"../outside", "a/b", `a\b`, "a.b", "a_b", "*", "", ".."} {
+		if validRunID(bad) || joinRunFile("runs", bad, "report.json") != "" {
+			t.Errorf("run id %q accepted", bad)
+		}
+	}
+	if !validRunID("20260101-000001-c0ffee") {
+		t.Error("a real run id was rejected")
+	}
+	// The session side holds the same line, even when a matching
+	// log exists under a dotted folder name.
+	sessions := t.TempDir()
+	writeFile(t, filepath.Join(sessions, "a.b", "session.jsonl"), "{}\n")
+	writeFile(t, filepath.Join(sessions, "real-session", "session.jsonl"), "{}\n")
+	t.Setenv("MUSE_SESSIONS_DIR", sessions)
+	srv := New(Config{DataDir: t.TempDir(), WebFS: testWebFS()})
+	if _, ok := srv.liveSessionLog("a.b"); ok {
+		t.Error("dotted session id resolved")
+	}
+	if _, ok := srv.liveSessionLog("real-session"); !ok {
+		t.Error("a real session id was rejected")
+	}
+}

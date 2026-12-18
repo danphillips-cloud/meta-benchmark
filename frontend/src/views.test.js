@@ -17,11 +17,12 @@ const output = join(temp, "views.mjs");
 await build({
   stdin: { contents: `export { default as Runs, summaryText, clampPageIndex } from "./views/Runs.jsx";
     export { default as Timeline } from "./views/Timeline.jsx";
-    export { default as Overview } from "./views/Overview.jsx";`, resolveDir: src },
+    export { default as Overview, replyHtml } from "./views/Overview.jsx";
+    export { default as Xray } from "./views/Xray.jsx";`, resolveDir: src },
   outfile: output, bundle: true, platform: "node", format: "esm", jsx: "automatic",
   external: ["react", "react/*", "react-dom/*", "react-router"],
 });
-const { Runs, summaryText, clampPageIndex, Timeline, Overview } = await import(pathToFileURL(output));
+const { Runs, summaryText, clampPageIndex, Timeline, Overview, replyHtml, Xray } = await import(pathToFileURL(output));
 const session = { run_id: "codex-test", provider: "codex", model: "test-model",
   prompt: "ping", status: "completed", context_mode: "minimal", calls: null,
   wall_ms: 42, model_ms: null, overhead_ms: null, cost_usd: null,
@@ -90,4 +91,46 @@ test("a long reply expands from the whole collapsed window", () => {
   // A short reply is plain text. Nothing covers it and nothing expands.
   const short = render(Overview, data);
   assert.doesNotMatch(short, /replyExpandHit|reply collapsed/);
+});
+
+test("replyHtml: hostile markup stays inert text", () => {
+  const cases = [
+    '<img src=x onerror=alert(1)>',
+    '<script>alert(1)</script>',
+    '"><svg onload=alert(1)>',
+    '[x](javascript:alert(1))',
+    '[x](data:text/html,<script>alert(1)</script>)',
+    "`<b>code</b>`",
+    "```js\n<script>alert(1)</script>\n```",
+  ];
+  for (const input of cases) {
+    const html = replyHtml(input);
+    assert.doesNotMatch(html, /<img|<script|<svg|href="javascript:|href="data:/, input);
+  }
+  // Quote breakouts can't leave the href.
+  const quoted = replyHtml('[x](https://a.example/"onmouseover="alert(1))');
+  assert.doesNotMatch(quoted, /onmouseover="alert/);
+  assert.match(quoted, /&quot;onmouseover=&quot;/);
+  // Stars in a URL don't rewrite the generated link.
+  const starred = replyHtml("[x](https://a.example/**) and **bold**");
+  assert.match(starred, /href="https:\/\/a\.example\/\*\*"/);
+  assert.doesNotMatch(starred, /href="[^"]*<strong>/);
+  assert.match(starred, /<strong>bold<\/strong>/);
+  // Ordinary links and paths still render as before.
+  assert.match(replyHtml("see [docs](https://a.example/x)"),
+    /<a href="https:\/\/a\.example\/x" target="_blank" rel="noopener">docs<\/a>/);
+  assert.match(replyHtml("[f](/tmp/<x>.py)"), /class="replyPath"/);
+});
+
+test("X-ray shows traces a running run has now, not a snapshot", () => {
+  const trace = (step, total) => ({ step, total_bytes: total, user_bytes: 10,
+    omitted_groups: 0, omitted_bytes: 0,
+    lanes: [{ lane: "system_base", source: "s", wire: "w", bytes: total, lane_count: 1 }] });
+  const running = { ...data, status: "running", xray: [] };
+  assert.match(render(Xray, running), /nothing to X-ray/);
+  // Same run id, traces have arrived. The view reads current data.
+  const arrived = render(Xray, { ...running, xray: [trace(0, 1000), trace(1, 2000)] });
+  assert.doesNotMatch(arrived, /nothing to X-ray/);
+  assert.match(arrived, /1,000 bytes sent/);
+  assert.match(arrived, /2,000 bytes/);
 });

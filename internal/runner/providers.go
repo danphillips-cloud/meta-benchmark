@@ -86,6 +86,21 @@ func intPtrFromAny(v any) *int64 {
 	return nil
 }
 
+// AnthropicMaxTokens parses ANTHROPIC_MAX_TOKENS. Callers check
+// it before any row is written, so a bad value can't strand a
+// run at running.
+func AnthropicMaxTokens() (int, error) {
+	raw, present := os.LookupEnv("ANTHROPIC_MAX_TOKENS")
+	if !present {
+		return 8192, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 1 {
+		return 0, fmt.Errorf("ANTHROPIC_MAX_TOKENS must be a whole number, at least 1")
+	}
+	return value, nil
+}
+
 // RunAnthropic makes one direct Messages API call. No agent
 // context. It mirrors run-muse run_anthropic.
 func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeconds int) Result {
@@ -97,11 +112,12 @@ func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeco
 		result.ErrorOverride = &msg
 		return result
 	}
-	maxTokens := 8192
-	if raw := os.Getenv("ANTHROPIC_MAX_TOKENS"); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil {
-			maxTokens = parsed
-		}
+	maxTokens, tokensErr := AnthropicMaxTokens()
+	if tokensErr != nil {
+		result := emptyResult(command)
+		msg := tokensErr.Error()
+		result.ErrorOverride = &msg
+		return result
 	}
 	body, _ := json.Marshal(map[string]any{
 		"model": model, "max_tokens": maxTokens,

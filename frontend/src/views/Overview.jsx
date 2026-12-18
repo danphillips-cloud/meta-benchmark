@@ -17,17 +17,22 @@ import { ChevronIcon, Chip, CopyButton, CopyIconButton, StatIcon, StatusPill } f
 function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 
 function inline(s) {
+  const emphasis = (t) => t
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
   return esc(s).split(/`([^`]+)`/).map((part, i) => {
     if (i % 2 === 1) return "<code>" + part + "</code>";
-    return part
-      .replace(/\[([^\]]+)\]\((?:&lt;([^&]+)&gt;|([^)\s]+))\)/g, (m, label, angle, plain) => {
-        const target = String(angle || plain || "").replace(/"/g, "&quot;");
-        if (/^https?:\/\//i.test(target))
-          return '<a href="' + target + '" target="_blank" rel="noopener">' + label + "</a>";
-        return '<code class="replyPath" title="' + target + '">' + label + "</code>";
-      })
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    // Links come out before emphasis runs. Stars in a URL must
+    // never rewrite the generated markup around it.
+    const links = [];
+    const held = part.replace(/\[([^\]]+)\]\((?:&lt;([^&]+)&gt;|([^)\s]+))\)/g, (m, label, angle, plain) => {
+      const target = String(angle || plain || "").replace(/"/g, "&quot;");
+      links.push(/^https?:\/\//i.test(target)
+        ? '<a href="' + target + '" target="_blank" rel="noopener">' + emphasis(label) + "</a>"
+        : '<code class="replyPath" title="' + target + '">' + emphasis(label) + "</code>");
+      return "\u0000" + (links.length - 1) + "\u0000";
+    });
+    return emphasis(held).replace(/\u0000(\d+)\u0000/g, (m, n) => links[Number(n)]);
   }).join("");
 }
 
@@ -195,7 +200,7 @@ export default function Overview({ data, onSelect, onGoto }) {
   const [promptExpanded, setPromptExpanded] = useState(false);
   useEffect(() => { setPromptExpanded(false); }, [prompt]);
 
-  const { sel, events, hasEvents, modelTotal, wall, split, baseline, diag, whatLines, detailLines } = selectedRunFacts(data);
+  const { sel, events, hasEvents, modelTotal, retryTotal, stalledTotal, wall, split, baseline, diag, whatLines, detailLines } = selectedRunFacts(data);
   const share = (v) => (v != null && wall) ? Math.round(v / wall * 100) + "% of wall" : "–";
   const wallP = fmtDurParts(wall), modelP = fmtDurParts(modelTotal);
   const inSum = events.reduce((a, e) => a + (e["gen_ai.usage.input_tokens"] ?? 0), 0);
@@ -236,8 +241,6 @@ export default function Overview({ data, onSelect, onGoto }) {
 
   const elapsed = data.status === "running" && data.elapsed_ms != null ? fmtDur(data.elapsed_ms) + " elapsed" : null;
   const scope = overviewScope(data, shared);
-  const retryTotal = events.reduce((a, e) => a + (e["retries"] || 0), 0);
-  const stalledTotal = events.reduce((a, e) => a + (e["stalled_ms"] || 0), 0);
   const toolP = fmtDurParts(split.tool_ms ?? null), apprP = fmtDurParts(split.approval_ms ?? null), museP = fmtDurParts(split.muse_ms ?? null);
   const usualWall = baseline && baseline.wall_ms != null ? " · usual " + fmtDur(baseline.wall_ms) : "";
   const usualModel = baseline && baseline.model_ms != null ? " · usual " + fmtDur(baseline.model_ms) : "";
