@@ -93,6 +93,18 @@ func isolateRun(t *testing.T) string {
 	}
 	t.Setenv("RUN_MUSE_NO_UI", "1")
 	t.Setenv("PORT", "19999")
+	// Echo runs still go through muse exec, and CI has no Muse.
+	// A fake that prints one terminal event is all they need.
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n" +
+		"echo '{\"payload\":{\"kind\":\"run_terminal\",\"text\":\"echo\"}}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "muse"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return dir
 }
 
