@@ -20,7 +20,7 @@ import (
 
 // Version mirrors lib/server.py VERSION. Bump both together
 // while both servers exist, so launchers restart stale servers.
-const Version = 78
+const Version = 79
 
 // MaxBody is the largest POST body accepted. A delete body is a
 // few dozen bytes.

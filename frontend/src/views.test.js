@@ -69,3 +69,25 @@ test("running Codex Overview does not promise live totals", () => {
   assert.match(html, /Token totals and the reply appear when it finishes/);
   assert.doesNotMatch(html, /Totals grow as calls land/);
 });
+
+test("Overview puts the reply below the prompt and above the cards", () => {
+  for (const payload of [data, { ...data, reply: "" }]) {
+    const html = render(Overview, payload);
+    const at = (s) => { const i = html.indexOf(s); assert.notEqual(i, -1, s); return i; };
+    assert.ok(at('id="latestPrompt"') < at('aria-label="Reply"'));
+    assert.ok(at('aria-label="Reply"') < at('data-tour="split"'));
+    assert.ok(at('aria-label="Reply"') < at("Recent runs"));
+  }
+  assert.match(render(Overview, data), /pong/);
+  assert.match(render(Overview, { ...data, reply: "" }), /No reply recorded for this run/);
+});
+
+test("a long reply expands from the whole collapsed window", () => {
+  const long = render(Overview, { ...data, reply: "word ".repeat(200) });
+  assert.match(long, /class="reply collapsed" id="runReply"|id="runReply" class="reply collapsed"/);
+  assert.match(long, /<button class="replyExpandHit" type="button" aria-label="Expand reply" aria-expanded="false" aria-controls="runReply" title="Expand reply">/);
+  assert.doesNotMatch(long, /Show full reply/);
+  // A short reply is plain text. Nothing covers it and nothing expands.
+  const short = render(Overview, data);
+  assert.doesNotMatch(short, /replyExpandHit|reply collapsed/);
+});

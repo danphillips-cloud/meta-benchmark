@@ -334,6 +334,28 @@ export default function Overview({ data, onSelect, onGoto }) {
           {"Live: " + liveStateText(data.live_state)}
         </div>
       ) : null}
+      <section className="panel" aria-label="Reply" style={{ marginTop: 12 }}>
+        <div className="panelHead"><div><div className="pt">Reply</div><div className="ps">{reply ? fmt(reply.length) + " characters" : "No reply recorded"}</div></div>
+          {reply ? <span style={{ marginLeft: "auto", flex: "none" }}><CopyButton text={reply} label="Copy reply" /></span> : null}
+        </div>
+        {reply ? (
+          <div className="replyWindowWrap">
+            <div id="runReply" className={"reply" + (long && !replyExpanded ? " collapsed" : "")} dangerouslySetInnerHTML={{ __html: replyHtml(reply) }} />
+            {long && !replyExpanded ? (
+              <button
+                className="replyExpandHit"
+                type="button"
+                aria-label="Expand reply"
+                aria-expanded={false}
+                aria-controls="runReply"
+                title="Expand reply"
+                onClick={() => setReplyExpanded(true)}
+              ><span className="replyChevron"><ChevronIcon expanded={false} /></span></button>
+            ) : null}
+          </div>
+        ) : <div className="reply"><p className="emptyReply">No reply recorded for this run.</p></div>}
+        {long && replyExpanded ? <button className="btn" type="button" style={{ marginTop: 8 }} aria-expanded={true} aria-controls="runReply" onClick={() => setReplyExpanded(false)}>Show less</button> : null}
+      </section>
       <div className="stats" data-tour="split">
         <StatCard label="Wall time" icon="wall" value={wallP[0]} unit={wallP[1].trim()} title={wall == null ? "" : fmtMs(wall) + " ms"}
           detail={(hasEvents || wall != null ? fmt(data.provider === "codex" ? null : events.length) + (events.length === 1 ? " call" : " calls") + " · " + (data.status || sel.status || "unknown") : "–") + usualWall} />
@@ -440,15 +462,6 @@ export default function Overview({ data, onSelect, onGoto }) {
             <div className="panelHead"><div><div className="pt">Recent runs</div><div className="ps">{"Model time vs overhead, per run · " + scope.label}</div></div><button className="viewAll" type="button" onClick={() => onGoto("runs")}>View all →</button></div>
             <RecentRunsChart data={data} onSelect={onSelect} scope={scope} />
             <div className="legend"><span><span className="sw swModel"></span>model time</span><span><span className="sw swOver"></span>overhead</span><span>outlined = selected run</span></div>
-          </section>
-          <section className="panel">
-            <div className="panelHead"><div><div className="pt">Reply</div><div className="ps">{reply ? fmt(reply.length) + " characters" : "No reply recorded"}</div></div>
-              {reply ? <span style={{ marginLeft: "auto", flex: "none" }}><CopyButton text={reply} label="Copy reply" /></span> : null}
-            </div>
-            {reply
-              ? <div className={"reply" + (long && !replyExpanded ? " collapsed" : "")} dangerouslySetInnerHTML={{ __html: replyHtml(reply) }} />
-              : <div className="reply"><p className="emptyReply">No reply recorded for this run.</p></div>}
-            {long ? <button className="btn" style={{ marginTop: 8 }} onClick={() => setReplyExpanded(!replyExpanded)}>{replyExpanded ? "Show less" : "Show full reply"}</button> : null}
           </section>
         </div>
         <div className="colStack">
