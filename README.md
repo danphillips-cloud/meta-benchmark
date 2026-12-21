@@ -32,6 +32,12 @@ curl -fsSL https://raw.githubusercontent.com/danphillips-cloud/meta-benchmark/ma
 
 The installer verifies the SHA-256 checksum, then copies `meta-benchmark` into `~/.local/bin`. If it warns that the folder isn't on your `PATH`, add the line it prints to your shell config and also run `export PATH="$HOME/.local/bin:$PATH"`, because editing the config alone won't fix the terminal you already have open. Run the tool from a folder of your own, since run data lands in `./muse-runs` unless `META_BENCHMARK_HOME` points somewhere else.
 
+Checksums travel with the release, so on their own they only prove the download arrived intact. Releases from v0.3.3 also carry a build attestation, which ties an archive to this repository's release workflow at a specific commit. Checking one takes the GitHub CLI:
+
+```sh
+gh attestation verify meta-benchmark_darwin_arm64.tar.gz -R danphillips-cloud/meta-benchmark
+```
+
 ```sh
 muse login
 mkdir my-benchmarks && cd my-benchmarks

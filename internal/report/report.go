@@ -170,6 +170,7 @@ type Pricing struct {
 	Model                string   `json:"model"`
 	Source               string   `json:"source"`
 	Fetched              string   `json:"fetched"`
+	LongContext          any      `json:"long_context,omitempty"`
 }
 
 // Allowance is one subscription allowance reading.
