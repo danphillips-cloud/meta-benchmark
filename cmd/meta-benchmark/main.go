@@ -548,7 +548,7 @@ func runServe() int {
 	if err := runner.WritePidfile(dataDir, port); err != nil {
 		fmt.Fprintln(os.Stderr, "Could not write the server pidfile:", err)
 	}
-	defer runner.RemovePidfile(dataDir)
+	defer runner.RemovePidfile(port)
 	httpServer := &http.Server{Handler: srv.Handler()}
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)

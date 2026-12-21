@@ -38,7 +38,7 @@ mkdir my-benchmarks && cd my-benchmarks
 meta-benchmark --provider echo "hello"
 ```
 
-Echo repeats your prompt and calls no model, so that first run costs nothing. It still needs the Muse binary installed, because echo is a provider inside Muse itself. The terminal prints `no model call`, then a `UI:` address. The page should open in your browser. If it doesn't, open that address yourself. It's `http://127.0.0.1:8765/` unless you set `PORT`.
+Echo repeats your prompt and calls no model, so that first run costs nothing. It still needs the Muse binary installed, because echo is a provider inside Muse itself. The terminal prints `no model call`, then a `UI:` address. The page should open in your browser. If it doesn't, open that address yourself. It's `http://127.0.0.1:8765/` unless you set `PORT`. One server holds that port for the whole machine, so running the tool from another folder switches the page to that folder's history.
 
 Now run a real prompt.
 
@@ -167,6 +167,8 @@ On Windows, I run it inside WSL2 with Ubuntu. I install WSL from [Microsoft Lear
 
 This tool started as a Python script. I rewrote it in Go, ran both side by side through paired runs and two clean releases, then I removed the Python version once the binary had soaked in normal use. Your existing `muse-runs/` history still works. The record format didn't change. One difference matters if you're coming from the old clone. Python always wrote to the repo root, and the binary works in whatever folder you run it from.
 
+If a results server from v0.2.1 or earlier is still running when you upgrade, you'll have to stop it yourself once. Those versions recorded only a process ID, and the launcher won't signal a process it can't prove it owns. The message gives you the `lsof` command that identifies it.
+
 ## Configuration
 
 The binary reads these from the environment, or from a `.env` file in the working folder. Without one there, it also checks beside `muse-runs/` when `META_BENCHMARK_HOME` is set. A variable you've already exported wins over the file. Keys belong in one of those two places, never in a prompt or a commit.
@@ -189,12 +191,13 @@ The binary reads these from the environment, or from a `.env` file in the workin
 | `ANTHROPIC_MAX_TOKENS` | `8192` | Output cap for `anthropic` runs |
 | `PORT` | `8765` | Results page port. If another app holds it, the launcher says so and runs carry on without the page. A value that isn't a whole number in range stops the launcher with a message and exit code 2 |
 | `RUN_MUSE_NO_UI` | unset | Any value skips the web page. Use `1` |
-| `META_BENCHMARK_HOME` | current directory | Go binary only. Parent directory for `muse-runs/` when the default location isn't right. I point it at my Linux home directory under WSL |
+| `META_BENCHMARK_HOME` | current directory | Parent directory for `muse-runs/` when the default location isn't right. I point it at my Linux home directory under WSL |
 | `META_BENCHMARK_INSTALL_DIR` | `~/.local/bin` | Installer only. Where `install.sh` puts the binary |
+| `META_BENCHMARK_STATE_DIR` | your cache folder | Where the launcher keeps its per-port server record. You shouldn't need this outside tests |
 
 ## Development
 
-[Contributing](CONTRIBUTING.md) has the house rules and the test commands. The short version is that all three suites must pass, and the committed `web/app.js` must match a fresh frontend build.
+[Contributing](CONTRIBUTING.md) has the house rules and the test commands. The short version is that both suites must pass, and the committed `web/app.js` must match a fresh frontend build.
 
 ## Licence
 

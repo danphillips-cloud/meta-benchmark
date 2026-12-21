@@ -23,10 +23,10 @@ After any frontend change, run `npm run build` and commit the rebuilt `web/app.j
 A useful smoke run that costs nothing:
 
 ```sh
-go run ./cmd/meta-benchmark --provider echo "hi"
+RUN_MUSE_NO_UI=1 go run ./cmd/meta-benchmark --provider echo "hi"
 ```
 
-Echo calls no model. It still needs the Muse binary installed, because echo is a provider inside Muse itself. Run it from a scratch folder. A run in the repo root picks up real keys from `.env` and writes into real run history, and neither belongs in a patch.
+Echo calls no model. It still needs the Muse binary installed, because echo is a provider inside Muse itself. Run it from a scratch folder. A run in the repo root picks up real keys from `.env` and writes into real run history, and neither belongs in a patch. Keep the page off too, or the smoke run will take over the real results server and point it at your scratch folder.
 
 ## Rules that catch people out
 
@@ -35,7 +35,7 @@ Echo calls no model. It still needs the Muse binary installed, because echo is a
 - `muse-runs/` holds local run data and is gitignored. Do not commit run output.
 - The results server is read-only apart from run deletion. It never uses an API key and binds `127.0.0.1` only. Keep `internal/server` that way.
 - If you change the server or the page, bump `Version` in `internal/server/server.go` so launchers restart a stale server instead of reusing it.
-- Tests must use random free ports. Never write a test against port 8765.
+- Tests must use random free ports. Never write a test against port 8765. Give any test that touches the server lifecycle its own `StateDir`, or set `META_BENCHMARK_STATE_DIR`, so it can't reach the real per-port record in your cache folder.
 - Paid paths need care, and the list is longer than it looks. `--provider anthropic`, `--provider claude-code`, `--compare claude` and `--compare custom` bill API keys. `--provider codex` can bill one too when Codex is signed in with an API key, and so can a Muse run on an API-key login. Don't make a paid run unless the person paying asked for that exact run. Default tests and examples to echo or subscription Muse runs, and put the cost warning before the command in docs.
 
 ## Dependencies
