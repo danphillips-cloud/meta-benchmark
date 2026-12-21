@@ -56,14 +56,19 @@ func TestHarvestAndTimelineFromSessionLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("MUSE_SESSIONS_DIR", td)
-	calls := HarvestCalls(sid)
+	path, found := SessionLogPath(sid)
+	if !found {
+		t.Fatal("session log not found")
+	}
+	records := ReadRecords(path)
+	calls := CallsFromRecords(records)
 	if len(calls) != 1 {
 		t.Fatalf("calls = %d", len(calls))
 	}
 	eqF(t, "duration", calls[0].DurationMS, 10474)
 	eqI(t, "input", calls[0].InputTokens, 31651)
 	eqI(t, "output", calls[0].OutputTokens, 35)
-	timeline := BuildTimeline(sid, 16001)
+	timeline := TimelineRows(records)
 	if len(timeline) == 0 {
 		t.Fatal("empty timeline")
 	}
@@ -73,8 +78,8 @@ func TestHarvestAndTimelineFromSessionLog(t *testing.T) {
 
 func TestMissingSessionReturnsEmpty(t *testing.T) {
 	t.Setenv("MUSE_SESSIONS_DIR", t.TempDir())
-	if calls := HarvestCalls("no-such-session"); len(calls) != 0 {
-		t.Fatalf("calls = %v", calls)
+	if _, found := SessionLogPath("no-such-session"); found {
+		t.Fatal("a missing session must not resolve")
 	}
 }
 
@@ -472,5 +477,52 @@ func TestImportRequiresExplicitOutcome(t *testing.T) {
 		if len(turns) != 2 || turns[0].Status != "unknown" || turns[1].Status != wants[i] {
 			t.Errorf("terminal %d: turns = %+v", i, turns)
 		}
+	}
+}
+
+func TestSessionLogPathFindsDatedLayout(t *testing.T) {
+	td := t.TempDir()
+	t.Setenv("MUSE_SESSIONS_DIR", td)
+	// Plenty of other sessions, so a walk would have real work to
+	// do, plus the one we want under an older date.
+	for _, date := range []string{"2026/12/21", "2026/12/20", "2026/11/04", "2025/01/01"} {
+		for i := 0; i < 20; i++ {
+			dir := filepath.Join(td, filepath.FromSlash(date), "other-"+date[len(date)-2:]+"-"+string(rune('a'+i)))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte("{}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := filepath.Join(td, "2026", "11", "04", "wanted-1", "session.jsonl")
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, found := SessionLogPath("wanted-1"); !found || got != want {
+		t.Errorf("got %q found=%v, want %q", got, found, want)
+	}
+	if _, found := SessionLogPath("absent-1"); found {
+		t.Error("an absent session must not resolve")
+	}
+	if _, found := SessionLogPath("../escape"); found {
+		t.Error("an id with separators must never resolve")
+	}
+	// A flat custom folder still works through the fallback.
+	flat := t.TempDir()
+	t.Setenv("MUSE_SESSIONS_DIR", flat)
+	dir := filepath.Join(flat, "odd", "nested-1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := SessionLogPath("nested-1"); !found {
+		t.Error("an odd layout should still resolve")
 	}
 }

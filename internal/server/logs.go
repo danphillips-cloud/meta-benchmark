@@ -186,16 +186,32 @@ func streamTimelineToMaps(rows []streams.TimelineRow) []runMap {
 
 // --- index loading ---
 
-func (s *Server) loadRuns() []runMap {
-	data, err := os.ReadFile(s.indexPath())
+// parsedIndex returns the deduped index, reparsing only when
+// the file's stamp moves. Appending a run and deleting one both
+// move it, so a hit can't outlive new data.
+func (s *Server) parsedIndex() []runMap {
+	path := s.indexPath()
+	mtimeNS, size, ok := fileStamp(path)
+	if !ok {
+		s.indexMu.Lock()
+		s.indexCached = false
+		s.indexMu.Unlock()
+		return nil
+	}
+	s.indexMu.Lock()
+	if s.indexCached && s.index.mtimeNS == mtimeNS && s.index.size == size {
+		runs := s.index.runs
+		s.indexMu.Unlock()
+		return runs
+	}
+	s.indexMu.Unlock()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
 	var runs []runMap
 	for _, line := range splitLines(data) {
 		if strings.TrimSpace(line) == "" {
-			// Python json.loads on a blank line raises and the
-			// line is skipped. Same outcome, cheaper check.
 			continue
 		}
 		var m map[string]any
@@ -217,14 +233,30 @@ func (s *Server) loadRuns() []runMap {
 		}
 		byKey[key] = r
 	}
-	fixed := make([]runMap, 0, len(order))
+	deduped := make([]runMap, 0, len(order))
 	for _, key := range order {
-		r := byKey[key]
-		report := joinRunFile(s.dataDir, getStr(r, "run_id"), "report.json")
-		_, reportErr := os.Stat(report)
-		if getStr(r, "status") == "running" && reportErr != nil && isStaleRunning(r) {
-			r = maps.Clone(r)
-			r["status"] = "interrupted"
+		deduped = append(deduped, byKey[key])
+	}
+	s.indexMu.Lock()
+	s.index = indexEntry{mtimeNS: mtimeNS, size: size, runs: deduped}
+	s.indexCached = true
+	s.indexMu.Unlock()
+	return deduped
+}
+
+func (s *Server) loadRuns() []runMap {
+	parsed := s.parsedIndex()
+	fixed := make([]runMap, 0, len(parsed))
+	for _, r := range parsed {
+		// Only a running entry can be stale, so only it earns a
+		// stat. This used to touch every run's folder on every
+		// two-second refresh.
+		if getStr(r, "status") == "running" && isStaleRunning(r) {
+			report := joinRunFile(s.dataDir, getStr(r, "run_id"), "report.json")
+			if _, reportErr := os.Stat(report); reportErr != nil {
+				r = maps.Clone(r)
+				r["status"] = "interrupted"
+			}
 		}
 		if p := getStr(r, "provider"); p == "muse-retro" || p == "muse-watch" {
 			if recorded, isBool := r["outcome_recorded"].(bool); !isBool || !recorded {
@@ -610,18 +642,7 @@ func (s *Server) ReadLogs(runID string) map[string]any {
 	timeline := []any{}
 	var stored []runMap
 	if reportFile := joinRunFile(s.dataDir, getStr(selected, "run_id"), "report.json"); reportFile != "" {
-		if data, err := os.ReadFile(reportFile); err == nil {
-			var full map[string]any
-			if err := jsonval.Decode(data, &full); err == nil {
-				if tl, ok := full["timeline"].([]any); ok {
-					for _, item := range tl {
-						if tm, ok := item.(map[string]any); ok {
-							stored = append(stored, tm)
-						}
-					}
-				}
-			}
-		}
+		stored = s.storedTimeline(reportFile)
 	}
 	source := stored
 	if len(source) == 0 {

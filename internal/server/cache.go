@@ -4,6 +4,7 @@ import (
 	"os"
 	"sync"
 
+	"meta-benchmark/internal/jsonval"
 	"meta-benchmark/internal/muselog"
 	"meta-benchmark/internal/streams"
 )
@@ -80,6 +81,22 @@ type recordsEntry struct {
 	mtimeNS int64
 	size    int64
 	records []muselog.Record
+}
+
+// indexEntry caches the parsed, deduped index. The page asks
+// every two seconds, and reparsing the whole history each time
+// was most of what a refresh cost. Callers clone a run before
+// changing its status or calls, so these records stay read-only.
+type indexEntry struct {
+	mtimeNS int64
+	size    int64
+	runs    []runMap
+}
+
+type timelineEntry struct {
+	mtimeNS  int64
+	size     int64
+	timeline []runMap
 }
 
 type claudeEntry struct {
@@ -181,4 +198,35 @@ func (s *Server) claudeLive(run runMap) (live streams.Live, has bool) {
 	live = streams.LiveFromLines(splitLines(data))
 	s.claudeLiveCache.put(runID, claudeEntry{mtimeNS: mtimeNS, size: size, live: live})
 	return live, true
+}
+
+// storedTimeline returns the selected run's timeline from its
+// report, cached against the file stamp.
+func (s *Server) storedTimeline(reportFile string) []runMap {
+	mtimeNS, size, ok := fileStamp(reportFile)
+	if !ok {
+		s.timelineCache.delete(reportFile)
+		return nil
+	}
+	if cached, hit := s.timelineCache.get(reportFile); hit &&
+		cached.mtimeNS == mtimeNS && cached.size == size {
+		return cached.timeline
+	}
+	data, err := os.ReadFile(reportFile)
+	if err != nil {
+		return nil
+	}
+	var full map[string]any
+	var stored []runMap
+	if err := jsonval.Decode(data, &full); err == nil {
+		if tl, ok := full["timeline"].([]any); ok {
+			for _, item := range tl {
+				if tm, ok := item.(map[string]any); ok {
+					stored = append(stored, tm)
+				}
+			}
+		}
+	}
+	s.timelineCache.put(reportFile, timelineEntry{mtimeNS: mtimeNS, size: size, timeline: stored})
+	return stored
 }

@@ -73,7 +73,7 @@ func decodeSuiteData(path string, data []byte) (any, error) {
 
 func isValidUTF8(b []byte) bool { return utf8.Valid(b) }
 
-// ParseChecks validates a checks value like run-muse
+// ParseChecks validates a checks value
 // parse_checks. A nil value gives nil checks.
 func ParseChecks(value any) (*Checks, error) {
 	if value == nil {
@@ -260,8 +260,8 @@ func suiteEntries(data any, path string) ([]SuiteEntry, error) {
 	return entries, nil
 }
 
-// LoadSuite reads a golden prompts file.
-func LoadSuite(path string) ([]SuiteEntry, error) {
+// loadSuite reads a golden prompts file.
+func loadSuite(path string) ([]SuiteEntry, error) {
 	data, err := readSuiteData(path)
 	if err != nil {
 		return nil, err
@@ -635,7 +635,7 @@ func (r *Runner) PrintSuitePlan(path string, settings SuiteSettings,
 	}
 	if settings.MaxRuntimeSeconds != nil {
 		fmt.Fprintf(out, "Runtime budget: stop starting new entries after %s seconds\n",
-			pyNum(*settings.MaxRuntimeSeconds))
+			trimNumber(*settings.MaxRuntimeSeconds))
 	}
 	var state *SuiteState
 	if resume && fresh {
@@ -723,7 +723,7 @@ func recordStrPtr(record map[string]any, key string) *string {
 }
 
 // RunSuite runs a suite file and returns its exit code. It
-// mirrors run-muse run_suite including budgets, resume state,
+// including budgets, resume state,
 // and concurrency.
 func (r *Runner) RunSuite(ctx context.Context, path string, cliTimeout *int,
 	repeatOpt *int, dryRun, resume, fresh bool, manifest *Manifest) (int, error) {

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -40,8 +41,7 @@ type Config struct {
 	Port    int
 }
 
-// Server is the log viewer. Caches live on the instance, where
-// Python uses module globals.
+// Server is the log viewer. Its caches live on the instance.
 type Server struct {
 	dataDir string
 	webFS   fs.FS
@@ -50,6 +50,10 @@ type Server struct {
 	sessionLogCache *lru[string, string]
 	logRecordsCache *lru[string, recordsEntry]
 	claudeLiveCache *lru[string, claudeEntry]
+	timelineCache   *lru[string, timelineEntry]
+	indexMu         sync.Mutex
+	index           indexEntry
+	indexCached     bool
 }
 
 // New builds a Server from cfg.
@@ -60,6 +64,7 @@ func New(cfg Config) *Server {
 		sessionLogCache: newLRU[string, string](pathCacheSize),
 		logRecordsCache: newLRU[string, recordsEntry](recordsCacheSize),
 		claudeLiveCache: newLRU[string, claudeEntry](recordsCacheSize),
+		timelineCache:   newLRU[string, timelineEntry](recordsCacheSize),
 	}
 	s.port.Store(int64(cfg.Port))
 	return s
@@ -205,7 +210,7 @@ func (s *Server) doPost(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(bodyOrObject(body, length), &data); err != nil {
 		data = map[string]any{}
 	}
-	ok, reason := s.DeleteRun(pyStr(data["run_id"]))
+	ok, reason := s.DeleteRun(scalarString(data["run_id"]))
 	var reasonValue any
 	if reason != "" {
 		reasonValue = reason
@@ -225,8 +230,8 @@ func bodyOrObject(body []byte, length int) []byte {
 	return body
 }
 
-// pyStr mirrors str(value or "") for JSON scalars.
-func pyStr(v any) string {
+// scalarString mirrors str(value or "") for JSON scalars.
+func scalarString(v any) string {
 	switch n := v.(type) {
 	case string:
 		return n
@@ -256,14 +261,4 @@ func (s *Server) Serve(ln net.Listener) error {
 		s.SetPort(addr.Port)
 	}
 	return http.Serve(ln, s)
-}
-
-// ListenAndServe binds 127.0.0.1 on the configured port. It
-// never binds a wider interface, including under WSL.
-func (s *Server) ListenAndServe() error {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.Port()))
-	if err != nil {
-		return err
-	}
-	return s.Serve(ln)
 }

@@ -490,7 +490,7 @@ func run(argv []string) int {
 				continue
 			}
 			// A Ctrl+C that stopped the run was consumed by the
-			// run context. The loop carries on, like run-muse.
+			// run context. The loop carries on, .
 		}
 	}
 	return 0

@@ -25,7 +25,7 @@ func reportStatus(status *string) string {
 }
 
 // RunCompare runs one prompt across a mode's models and
-// returns the aggregate exit code, like run-muse run_compare.
+// returns the aggregate exit code, .
 func (r *Runner) RunCompare(ctx context.Context, prompt, mode string,
 	minimal bool, timeout *int, repeat int, race bool) (int, error) {
 	comparisonID := shortHex(8)

@@ -75,7 +75,7 @@ func TestMarshalDoesNotEscapeHTML(t *testing.T) {
 	}
 }
 
-func TestTruthyMirrorsPython(t *testing.T) {
+func TestTruthy(t *testing.T) {
 	falsy := []any{nil, false, "", []any{}, map[string]any{}, json.Number("0"), 0, 0.0}
 	for _, v := range falsy {
 		if Truthy(v) {

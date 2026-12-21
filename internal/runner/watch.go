@@ -113,8 +113,20 @@ func (r *Runner) RunWatch(ctx context.Context, sessionArg string) error {
 	fmt.Fprintf(out, "Watching session %s read-only. Run Muse normally in another terminal. Ctrl+C stops watching.%s\n",
 		sessionID, r.UISuffix())
 	recorded := map[int]bool{}
+	var stamp [2]int64
+	var cached []muselog.Record
 	sweep := func() ([]muselog.Record, error) {
+		// A session log runs to megabytes and most polls see no
+		// new bytes, so an unchanged stamp skips the parse.
+		if info, err := os.Stat(path); err == nil {
+			if next := [2]int64{info.Size(), info.ModTime().UnixNano()}; next == stamp && cached != nil {
+				return cached, nil
+			} else {
+				stamp = next
+			}
+		}
 		records := muselog.ReadRecords(path)
+		cached = records
 		for _, turn := range muselog.SplitTurns(records) {
 			if !recorded[turn.Index] {
 				if _, err := r.RecordWatchTurn(turn, sessionID, "muse-watch", "meta-benchmark --watch", false); err != nil {

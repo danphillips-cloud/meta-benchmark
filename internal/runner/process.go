@@ -15,7 +15,7 @@ import (
 
 // Verdict asks to stop the process at once because an
 // approval prompt appeared. Tool may be nil when the approval
-// record carried no tool name, matching run-muse.
+// record carried no tool name, .
 type Verdict struct {
 	Tool *string
 }
@@ -53,10 +53,18 @@ func (s *lineSink) append(line StampedLine) {
 	s.mu.Unlock()
 }
 
-func (s *lineSink) snapshot() []StampedLine {
+func (s *lineSink) snapshot() []StampedLine { return s.since(0) }
+
+// since returns the lines from index on. A watcher polling
+// every 250 ms shouldn't copy the whole stream to read the
+// few lines that landed since its last look.
+func (s *lineSink) since(index int) []StampedLine {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]StampedLine(nil), s.lines...)
+	if index > len(s.lines) {
+		index = len(s.lines)
+	}
+	return append([]StampedLine(nil), s.lines[index:]...)
 }
 
 // lineWriter is the child stdout target. Writing through a
@@ -78,7 +86,9 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	if _, err := w.file.Write(p); err != nil {
 		return 0, err
 	}
-	_ = w.file.Sync()
+	// No fsync per write. The live page reads through the OS
+	// cache, and a power cut mid-run isn't worth a disk round
+	// trip for every streamed line.
 	w.buf = append(w.buf, p...)
 	for {
 		i := bytes.IndexByte(w.buf, '\n')
@@ -88,7 +98,7 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 		line := string(w.buf[:i+1])
 		w.buf = w.buf[i+1:]
 		w.sink.append(StampedLine{
-			ArrivalMS: pyRoundMS(time.Since(w.started)), Line: line})
+			ArrivalMS: roundMS(time.Since(w.started)), Line: line})
 	}
 	return len(p), nil
 }
@@ -98,12 +108,12 @@ func (w *lineWriter) flushRemainder() {
 	defer w.mu.Unlock()
 	if len(w.buf) > 0 {
 		w.sink.append(StampedLine{
-			ArrivalMS: pyRoundMS(time.Since(w.started)), Line: string(w.buf)})
+			ArrivalMS: roundMS(time.Since(w.started)), Line: string(w.buf)})
 		w.buf = nil
 	}
 }
 
-func pyRoundMS(d time.Duration) int64 {
+func roundMS(d time.Duration) int64 {
 	return int64(math.RoundToEven(float64(d) / float64(time.Millisecond)))
 }
 
@@ -111,7 +121,7 @@ func pyRoundMS(d time.Duration) int64 {
 // group, writing stdout to stdoutPath and stderr beside it.
 // The context carries target-independent stops (race legs and
 // Ctrl+C). Timeout and stops send SIGTERM to the group, then
-// SIGKILL after 10 seconds, matching run-muse.
+// SIGKILL after 10 seconds, .
 func RunProcess(ctx context.Context, argv []string, cwd string, env []string,
 	stdoutPath string, timeoutSeconds int, inputText *string,
 	watch WatchFunc, sink *lineSink) (ProcResult, error) {
@@ -225,7 +235,7 @@ loop:
 			break loop
 		}
 	}
-	result.WallMS = pyRoundMS(time.Since(started))
+	result.WallMS = roundMS(time.Since(started))
 	reapGroup()
 	result.ExitCode = exitCode
 	writer.flushRemainder()

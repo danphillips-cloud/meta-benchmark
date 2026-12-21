@@ -166,7 +166,7 @@ func (r *Runner) appendIndex(value any) error {
 }
 
 // WriteRun writes report.json and appends the summary line,
-// exactly like run-muse write_run.
+// .
 func (r *Runner) WriteRun(runDir string, rep report.Report) error {
 	body, err := jsonval.MarshalIndent(rep)
 	if err != nil {
@@ -274,14 +274,12 @@ func toReportAllowance(a *pricing.Allowance) *report.Allowance {
 	return &report.Allowance{Window: convert(a.Window), Weekly: convert(a.Weekly)}
 }
 
-func pyNum(v float64) string {
+func trimNumber(v float64) string {
 	if v == float64(int64(v)) {
 		return strconv.FormatInt(int64(v), 10)
 	}
 	return strconv.FormatFloat(v, 'g', -1, 64)
 }
-
-func trimPercent(v float64) string { return pyNum(v) }
 
 func planUsageText(rep report.Report) string {
 	parts := []string{}
@@ -321,13 +319,13 @@ func planUsageText(rep report.Report) string {
 		}
 		amount := "under 1%"
 		if *b.moved != 0 {
-			amount = trimPercent(*b.moved) + "%"
+			amount = trimNumber(*b.moved) + "%"
 		}
 		text := amount + " of " + b.label + " limit"
 		if b.start != nil && b.end != nil &&
 			b.start.UsedPercent != nil && b.end.UsedPercent != nil {
 			text += fmt.Sprintf(" (%s→%s%%)",
-				trimPercent(*b.start.UsedPercent), trimPercent(*b.end.UsedPercent))
+				trimNumber(*b.start.UsedPercent), trimNumber(*b.end.UsedPercent))
 		}
 		parts = append(parts, text)
 	}
@@ -390,7 +388,7 @@ func (r *Runner) PrintSummary(rep report.Report, result Result, runDir string) {
 		}
 		modelText := "–"
 		if modelMS != nil {
-			modelText = pyNum(*modelMS) + " ms"
+			modelText = trimNumber(*modelMS) + " ms"
 		}
 		summed := func(get func(report.Call) *int64) *int64 {
 			if len(result.Calls) == 0 {
@@ -488,7 +486,7 @@ func intVal(p *int) int {
 }
 
 // RunPrompt runs one prompt and records it, mirroring
-// run-muse run_prompt for every provider.
+// every provider.
 func (r *Runner) RunPrompt(ctx context.Context, prompt string, opts Options) (report.Report, error) {
 	provider := opts.Provider
 	if provider == "" {
@@ -593,7 +591,7 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, opts Options) (re
 				result.ExitCode = 130
 			}
 			if result.WallMS == 0 {
-				result.WallMS = pyRoundMS(time.Since(started))
+				result.WallMS = roundMS(time.Since(started))
 			}
 		}
 	default:
@@ -611,7 +609,14 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, opts Options) (re
 	var split muselog.Split
 	hasSplit := false
 	if result.SessionID != nil && IsMuse(provider) {
-		if path, ok := muselog.SessionLogPath(*result.SessionID); ok {
+		records := result.records
+		if records == nil {
+			// A provider func a test injected may not carry them.
+			if path, ok := muselog.SessionLogPath(*result.SessionID); ok {
+				records = muselog.ReadRecords(path)
+			}
+		}
+		if records != nil {
 			var modelSum *float64
 			if len(result.Calls) > 0 {
 				sum := 0.0
@@ -628,7 +633,7 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, opts Options) (re
 				}
 			}
 			wall := float64(result.WallMS)
-			split = muselog.TimeSplit(muselog.ReadRecords(path), &wall, modelSum)
+			split = muselog.TimeSplit(records, &wall, modelSum)
 			hasSplit = true
 		}
 	}

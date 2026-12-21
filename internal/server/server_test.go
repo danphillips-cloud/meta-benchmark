@@ -162,7 +162,7 @@ func TestUsePortFromEnv(t *testing.T) {
 	}
 	t.Setenv("PORT", "")
 	if _, msg := UsePort(); msg == "" {
-		t.Error("explicitly empty PORT must be a startup error like Python")
+		t.Error("explicitly empty PORT must be a startup error")
 	}
 }
 

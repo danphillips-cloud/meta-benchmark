@@ -247,7 +247,7 @@ func TestRunPromptDispatchesEveryProvider(t *testing.T) {
 // in its Result. Python still records empty lists from
 // BASE_REPORT. The paid live parity run on 2026-11-30 caught Go
 // recording "timeline": null for exactly that failure.
-func TestFailedRunRecordsEmptyListsLikePython(t *testing.T) {
+func TestFailedRunRecordsEmptyLists(t *testing.T) {
 	r, _ := newFakeRunner(t, Result{ExitCode: 1})
 	rep, err := r.RunPrompt(context.Background(), "hi",
 		Options{Provider: "anthropic", Model: "muse-ember-1.0"})
@@ -277,7 +277,7 @@ func TestFailedRunRecordsEmptyListsLikePython(t *testing.T) {
 	}
 }
 
-func TestTimeoutRecordsEmptyErrorStringLikePython(t *testing.T) {
+func TestTimeoutRecordsEmptyErrorString(t *testing.T) {
 	result := fakeResult(Result{TimedOut: true, ExitCode: -15})
 	r, _ := newFakeRunner(t, result)
 	rep, err := r.RunPrompt(context.Background(), "hi", Options{Provider: "meta"})
@@ -285,7 +285,7 @@ func TestTimeoutRecordsEmptyErrorStringLikePython(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rep.Error == nil || *rep.Error != "" {
-		t.Fatalf("error = %v, want a present empty string like Python", rep.Error)
+		t.Fatalf("error = %v, want a present empty string", rep.Error)
 	}
 }
 

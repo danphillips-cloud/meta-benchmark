@@ -84,7 +84,7 @@ func AnthropicMaxTokens() (int, error) {
 }
 
 // RunAnthropic makes one direct Messages API call. No agent
-// context. It mirrors run-muse run_anthropic.
+// context.
 func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeconds int) Result {
 	base, apiKey := EndpointFor(model)
 	command := "POST " + base + "/v1/messages"
@@ -132,7 +132,7 @@ func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeco
 	case doErr != nil && ctx.Err() != nil:
 		// Ctrl+C during the direct call records an interrupted
 		// run with exit 130, like the Python exception path.
-		return Result{WallMS: pyRoundMS(time.Since(started)), ExitCode: 130,
+		return Result{WallMS: roundMS(time.Since(started)), ExitCode: 130,
 			Interrupted: true, Calls: []report.Call{}}
 	case doErr != nil:
 		exitCode = 1
@@ -167,7 +167,7 @@ func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeco
 			}
 		}
 	}
-	wallMS := pyRoundMS(time.Since(started))
+	wallMS := roundMS(time.Since(started))
 	usage, _ := data["usage"].(map[string]any)
 	usageNums := map[string]any{}
 	for k, v := range usage {
@@ -278,9 +278,7 @@ func claudeLiveWatch(sink *lineSink, seen *claudeSeen, label string, out io.Writ
 	if label != "" {
 		prefix = label + " · "
 	}
-	lines := sink.snapshot()
-	for seen.index < len(lines) {
-		stamped := lines[seen.index]
+	for _, stamped := range sink.since(seen.index) {
 		seen.index++
 		var event map[string]any
 		if err := jsonval.Decode([]byte(stamped.Line), &event); err != nil {
