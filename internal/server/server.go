@@ -20,7 +20,7 @@ import (
 
 // Version bumps once per server or page change, so a launcher
 // restarts a stale server instead of reusing it.
-const Version = 82
+const Version = 83
 
 // MaxBody is the largest POST body accepted. A delete body is a
 // few dozen bytes.

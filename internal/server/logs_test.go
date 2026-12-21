@@ -72,6 +72,14 @@ func TestGoldenAPILogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotV, wantV := decodeNumbered(t, got), decodeNumbered(t, want)
+	// The data folder is wherever this checkout sits, so it
+	// can't live in a golden. Assert it, then drop it.
+	gotMap := gotV.(map[string]any)
+	if gotMap["data_dir"] != srv.dataDir {
+		t.Errorf("data_dir = %v, want %v", gotMap["data_dir"], srv.dataDir)
+	}
+	delete(gotMap, "data_dir")
+	delete(wantV.(map[string]any), "data_dir")
 	if !reflect.DeepEqual(gotV, wantV) {
 		gotPretty, _ := json.MarshalIndent(gotV, "", "  ")
 		wantPretty, _ := json.MarshalIndent(wantV, "", "  ")

@@ -686,7 +686,7 @@ func (s *Server) ReadLogs(runID string) map[string]any {
 	splitRun["wall_ms"] = wall
 
 	return map[string]any{
-		"version": Version, "sessions": sessions,
+		"version": Version, "data_dir": s.dataDir, "sessions": sessions,
 		"selected": selected["run_id"], "file": file, "model": model,
 		"prompt": selected["prompt"], "reply": selected["reply"],
 		"provider":        selected["provider"],

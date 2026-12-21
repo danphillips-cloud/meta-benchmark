@@ -1,4 +1,5 @@
 {
+  "data_dir": "testdata/golden/runs",
   "elapsed_ms": null,
   "errors": [],
   "events": [
@@ -370,7 +371,7 @@
       "wire_ms": null
     }
   ],
-  "version": 82,
+  "version": 83,
   "wall_ms": 5000,
   "xray": []
 }

@@ -68,7 +68,7 @@ func TestBrowserCommandSelection(t *testing.T) {
 func newFakeUI(t *testing.T) (*UI, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
-	ui := &UI{Port: 19876, DataDir: t.TempDir(), Out: out, ErrOut: errOut}
+	ui := &UI{Port: 19876, DataDir: t.TempDir(), StateDir: t.TempDir(), Out: out, ErrOut: errOut}
 	return ui, out, errOut
 }
 
@@ -76,7 +76,7 @@ func TestEnsureReusesCurrentServer(t *testing.T) {
 	ui, _, _ := newFakeUI(t)
 	started, opened := false, ""
 	ui.FetchLogs = func() (map[string]any, bool) {
-		return map[string]any{"version": float64(server.Version)}, true
+		return map[string]any{"version": float64(server.Version), "data_dir": ui.DataDir}, true
 	}
 	ui.StartServer = func() error { started = true; return nil }
 	ui.OpenBrowser = func(url string) { opened = url }
@@ -184,30 +184,95 @@ func writeRecord(t *testing.T, dir string, rec pidfileRecord) {
 }
 
 func TestPidfileRoundTrip(t *testing.T) {
-	dir := t.TempDir()
+	dir, state := t.TempDir(), t.TempDir()
+	t.Setenv("META_BENCHMARK_STATE_DIR", state)
 	if err := WritePidfile(dir, 19876); err != nil {
 		t.Fatal(err)
 	}
-	rec, ok := readPidfileRecord(filepath.Join(dir, "server.pid"))
-	if !ok || rec.PID != os.Getpid() || rec.Port != 19876 ||
+	path := filepath.Join(state, "server-19876.pid")
+	rec, ok := readPidfileRecord(path)
+	if !ok || rec.PID != os.Getpid() || rec.Port != 19876 || rec.DataDir != dir ||
 		rec.Version != server.Version || rec.Started == "" || rec.Command == "" {
 		t.Fatalf("pidfile = %+v ok=%v", rec, ok)
 	}
-	// The record this process just wrote must verify as itself.
-	ui := &UI{Port: 19876, DataDir: dir}
-	if pid, proven := ui.verifiedPidfilePID(float64(server.Version)); !proven || pid != os.Getpid() {
-		t.Errorf("own record = %d %v", pid, proven)
-	}
-	RemovePidfile(dir)
 	if _, err := os.Stat(filepath.Join(dir, "server.pid")); !os.IsNotExist(err) {
+		t.Error("the record doesn't belong in the data folder anymore")
+	}
+	// A preview on another port gets its own file, so it can't
+	// destroy the real server's proof.
+	if err := WritePidfile(dir, 19877); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readPidfileRecord(path); !ok {
+		t.Error("a preview clobbered the real server's record")
+	}
+	RemovePidfile(19877)
+	// The record this process just wrote must verify as itself,
+	// including for a launcher run from another folder.
+	ui := &UI{Port: 19876, DataDir: t.TempDir(), StateDir: state}
+	if pid, proven := ui.verifiedPidfilePID(float64(server.Version)); !proven || pid != os.Getpid() {
+		t.Errorf("own record from another folder = %d %v", pid, proven)
+	}
+	RemovePidfile(19876)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Error("pidfile must be removed for the owning process")
 	}
-	// A foreign pid in the file is left alone.
-	writeRecord(t, dir, pidfileRecord{PID: 999999, Port: 19876,
+	// A later server's record is left alone.
+	data, _ := json.Marshal(pidfileRecord{PID: 999999, Port: 19876,
 		Version: server.Version, Started: "x", Command: "other serve"})
-	RemovePidfile(dir)
-	if _, err := os.Stat(filepath.Join(dir, "server.pid")); err != nil {
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	RemovePidfile(19876)
+	if _, err := os.Stat(path); err != nil {
 		t.Error("a foreign pidfile must be left alone")
+	}
+}
+
+func TestEnsureRestartsServerFromAnotherFolder(t *testing.T) {
+	other := t.TempDir()
+	for name, version := range map[string]int{
+		"stale after an upgrade":    server.Version - 1,
+		"current but wrong project": server.Version,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ui, _, errOut := newFakeUI(t)
+			killed, started, up := 0, false, true
+			ui.FetchLogs = func() (map[string]any, bool) {
+				if !up {
+					return nil, false
+				}
+				return map[string]any{"version": float64(version), "data_dir": other}, true
+			}
+			ui.KillPID = func(pid int) error { killed = pid; up = false; return nil }
+			ui.PIDAlive = func(pid int) bool { return pid == 4242 }
+			ui.Identity = func(int) (string, string) { return "t0", "/bin/meta-benchmark serve" }
+			ui.StartServer = func() error { started = true; return nil }
+			ui.OpenBrowser = func(string) {}
+			data, _ := json.Marshal(pidfileRecord{PID: 4242, Port: ui.Port,
+				Version: version, Started: "t0",
+				Command: "/bin/meta-benchmark serve", DataDir: other})
+			if err := os.WriteFile(ui.pidfilePath(), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ui.Ensure()
+			if killed != 4242 || !started || !ui.Enabled() {
+				t.Errorf("killed=%d started=%v err=%q", killed, started, errOut.String())
+			}
+		})
+	}
+	// Without proof, another project's server is still never
+	// signalled. The page blocks instead of showing its history.
+	ui, _, errOut := newFakeUI(t)
+	ui.FetchLogs = func() (map[string]any, bool) {
+		return map[string]any{"version": float64(server.Version), "data_dir": other}, true
+	}
+	ui.KillPID = func(pid int) error { t.Errorf("killed unproven %d", pid); return nil }
+	ui.StartServer = func() error { t.Error("must not start over"); return nil }
+	ui.OpenBrowser = func(string) {}
+	ui.Ensure()
+	if ui.Enabled() || !strings.Contains(errOut.String(), "lsof -nP -iTCP:19876") {
+		t.Errorf("enabled=%v err=%q", ui.Enabled(), errOut.String())
 	}
 }
 
@@ -258,7 +323,7 @@ func TestPidfileIdentityRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui.Ensure()
-		if killed != 0 || ui.Enabled() || !strings.Contains(errOut.String(), "Stop that server yourself") {
+		if killed != 0 || ui.Enabled() || !strings.Contains(errOut.String(), "stop it yourself") {
 			t.Errorf("%s: killed=%d enabled=%v err=%q", c.name, killed, ui.Enabled(), errOut.String())
 		}
 	}

@@ -19,11 +19,12 @@ import (
 )
 
 // UI manages the log page for one runner process. Server
-// lifecycle uses a pidfile and a version check in the data
-// dir, so no lsof or /proc hunt is needed on any platform.
+// lifecycle uses a per-port pidfile and a version check, so no
+// lsof or /proc hunt is needed on any platform.
 type UI struct {
 	Port     int
 	DataDir  string
+	StateDir string // pidfile folder. Tests set it, real runs derive it
 	ExecPath string // this binary, re-run with the hidden serve arg
 	Out      io.Writer
 	ErrOut   io.Writer
@@ -47,22 +48,83 @@ func (u *UI) Enabled() bool {
 	return os.Getenv("RUN_MUSE_NO_UI") == "" && !u.blocked
 }
 
-func (u *UI) pidfilePath() string { return filepath.Join(u.DataDir, "server.pid") }
+// stateDir holds the pidfiles. The port belongs to the whole
+// machine rather than to one project, so the proof of who holds
+// it can't live in a project's data folder. A launcher run from
+// another folder would never find it there.
+func stateDir() string {
+	if dir := os.Getenv("META_BENCHMARK_STATE_DIR"); dir != "" {
+		return dir
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(cache, "meta-benchmark")
+}
 
-// pidfileRecord mirrors lib/pidfile.py. Both servers write it
-// after binding the port, and it names how the process started
-// as well as its pid. A bare pid proves nothing once a killed
-// server's pid gets reused.
+func (u *UI) stateDir() string {
+	if u.StateDir != "" {
+		return u.StateDir
+	}
+	return stateDir()
+}
+
+// pidfilePath names this port's record, or "" when no per-user
+// folder could be found. One file per port means a preview on
+// another port can't clobber the real server's proof.
+func pidfilePath(dir string, port int) string {
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, fmt.Sprintf("server-%d.pid", port))
+}
+
+func (u *UI) pidfilePath() string { return pidfilePath(u.stateDir(), u.Port) }
+
+// legacyPidfilePath is where servers up to v0.3.0 wrote their
+// record. The launcher still reads it, so an upgrade can restart
+// a server the old version started in this same folder.
+func (u *UI) legacyPidfilePath() string {
+	return filepath.Join(u.DataDir, "server.pid")
+}
+
+// sameDir compares two data folders as the same place, through
+// symlinks where both sides exist.
+func sameDir(a, b string) bool {
+	canonical := func(p string) string {
+		if p == "" {
+			return ""
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			p = resolved
+		}
+		return filepath.Clean(p)
+	}
+	return a != "" && canonical(a) == canonical(b)
+}
+
+// pidfileRecord is written after binding the port, and it names
+// how the process started as well as its pid. A bare pid proves
+// nothing once a killed server's pid gets reused, which is why
+// records from v0.2.1 and earlier can't be acted on.
 type pidfileRecord struct {
 	PID     int    `json:"pid"`
 	Port    int    `json:"port"`
 	Version int    `json:"version"`
 	Started string `json:"started"`
 	Command string `json:"command"`
+	DataDir string `json:"data_dir,omitempty"`
 }
 
 func readPidfileRecord(path string) (pidfileRecord, bool) {
 	var rec pidfileRecord
+	if path == "" {
+		return rec, false
+	}
 	data, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(data, &rec) != nil {
 		return rec, false
@@ -122,47 +184,49 @@ func (u *UI) identity(pid int) (string, string) {
 // record names this port and the version the port just answered
 // with, and the pid is still the very process that wrote it.
 func (u *UI) verifiedPidfilePID(version float64) (int, bool) {
-	rec, ok := readPidfileRecord(u.pidfilePath())
-	if !ok || rec.Port != u.Port || float64(rec.Version) != version {
-		return 0, false
+	for _, path := range []string{u.pidfilePath(), u.legacyPidfilePath()} {
+		rec, ok := readPidfileRecord(path)
+		if !ok || rec.Port != u.Port || float64(rec.Version) != version {
+			continue
+		}
+		started, command := u.identity(rec.PID)
+		if started != rec.Started || command != rec.Command {
+			continue
+		}
+		if u.pidAlive(rec.PID) {
+			return rec.PID, true
+		}
 	}
-	started, command := u.identity(rec.PID)
-	if started != rec.Started || command != rec.Command {
-		return 0, false
-	}
-	if !u.pidAlive(rec.PID) {
-		return 0, false
-	}
-	return rec.PID, true
+	return 0, false
 }
 
 // WritePidfile records this process as the UI server on port.
 // The serve entry calls it after binding, so the record only
-// ever names a process that really held the port.
+// ever names a process that really held the port. Writing over
+// an older record for the same port is correct here, because
+// holding the port is the proof that the older server is gone.
 func WritePidfile(dataDir string, port int) error {
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		return err
+	path := pidfilePath(stateDir(), port)
+	if path == "" {
+		return nil
 	}
-	// A preview on another port shares this data dir. It must
-	// not clobber a record whose process is still alive.
-	path := filepath.Join(dataDir, "server.pid")
-	if rec, ok := readPidfileRecord(path); ok && rec.Port != port {
-		if started, command := ProcessIdentity(rec.PID); started == rec.Started && command == rec.Command {
-			return nil
-		}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
 	}
 	started, command := ProcessIdentity(os.Getpid())
 	data, err := json.Marshal(pidfileRecord{PID: os.Getpid(), Port: port,
-		Version: server.Version, Started: started, Command: command})
+		Version: server.Version, Started: started, Command: command,
+		DataDir: dataDir})
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
-// RemovePidfile clears the pidfile when it names this process.
-func RemovePidfile(dataDir string) {
-	path := filepath.Join(dataDir, "server.pid")
+// RemovePidfile clears this port's record when it names this
+// process. A later server's record is left alone.
+func RemovePidfile(port int) {
+	path := pidfilePath(stateDir(), port)
 	if rec, ok := readPidfileRecord(path); ok && rec.PID == os.Getpid() {
 		_ = os.Remove(path)
 	}
@@ -281,14 +345,14 @@ func (u *UI) pidAlive(pid int) bool {
 	return proc.Signal(syscall.Signal(0)) == nil
 }
 
-// restart stops a stale server the pidfile proves is ours,
-// whichever language wrote it, then starts a fresh one. A
-// process we can't prove is ours is never signalled. The clash
-// is named and left alone.
+// restart stops a server the pidfile proves is ours, then
+// starts a fresh one for this data folder. A process we can't
+// prove is ours is never signalled. The clash is named and left
+// alone, with the command that identifies it.
 func (u *UI) restart(version float64) {
 	pid, proven := u.verifiedPidfilePID(version)
 	if !proven {
-		u.blockWith(fmt.Sprintf("Port %d has a stale log UI that this launcher can't prove it started. Stop that server yourself, or set PORT to another port, e.g. PORT=%d meta-benchmark", u.Port, u.Port+1))
+		u.blockWith(fmt.Sprintf("Port %d has a log UI that this launcher can't prove it started. Find it with lsof -nP -iTCP:%d -sTCP:LISTEN and stop it yourself, or set PORT to another port, e.g. PORT=%d meta-benchmark", u.Port, u.Port, u.Port+1))
 		return
 	}
 	_ = u.killPID(pid)
@@ -301,10 +365,11 @@ func (u *UI) restart(version float64) {
 	_ = u.startServer()
 }
 
-// Ensure makes the page reachable and opens it in a browser,
-// like run-muse ensure_ui. A current server answering with
-// the matching VERSION is reused as-is, whichever language
-// serves it during the transition.
+// Ensure makes the page reachable and opens it in a browser. A
+// server is reused only when it's current and serving this data
+// folder. One serving another project gets restarted, because
+// showing the wrong history quietly would be worse than the
+// brief interruption.
 func (u *UI) Ensure() {
 	if os.Getenv("RUN_MUSE_NO_UI") != "" {
 		return
@@ -323,6 +388,9 @@ func (u *UI) Ensure() {
 		_ = u.startServer()
 	case versionOf(logs) != server.Version:
 		fmt.Fprintln(out, "Updating the log UI to the current version…")
+		u.restart(versionOf(logs))
+	case !sameDir(dataDirOf(logs), u.DataDir):
+		fmt.Fprintln(out, "Switching the log UI to this folder…")
 		u.restart(versionOf(logs))
 	}
 	if u.Enabled() {
@@ -412,4 +480,9 @@ func browserCommand(goos string, isWSL bool, lookPath func(string) (string, erro
 		}
 	}
 	return nil
+}
+
+func dataDirOf(logs map[string]any) string {
+	dir, _ := logs["data_dir"].(string)
+	return dir
 }
