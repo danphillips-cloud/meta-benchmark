@@ -457,13 +457,9 @@ func IsWSL(getenv func(string) string, osrelease string) bool {
 	return strings.Contains(strings.ToLower(osrelease), "microsoft")
 }
 
-// BrowserCommand picks the opener argv for a platform. It
+// browserCommand picks the opener argv for a platform. It
 // returns nil when no opener is available. The printed UI line
 // is the fallback, so a failed open is never a dead end.
-func BrowserCommand(goos string, isWSL bool, lookPath func(string) (string, error), url string) []string {
-	return browserCommand(goos, isWSL, lookPath, url)
-}
-
 func browserCommand(goos string, isWSL bool, lookPath func(string) (string, error), url string) []string {
 	switch goos {
 	case "darwin":

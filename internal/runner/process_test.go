@@ -104,6 +104,6 @@ func TestRunProcessMissingBinaryErrors(t *testing.T) {
 		[]string{"meta-benchmark-no-such-binary"}, dir, os.Environ(),
 		filepath.Join(dir, "events.jsonl"), 5, nil, nil, nil)
 	if err == nil {
-		t.Fatal("missing binary must error like Python OSError")
+		t.Fatal("missing binary must error")
 	}
 }

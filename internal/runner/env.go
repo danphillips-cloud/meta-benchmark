@@ -156,7 +156,7 @@ func ResolveModel(provider, model string) (string, error) {
 	}
 	if provider == "codex" {
 		if strings.TrimSpace(model) == "" {
-			//lint:ignore ST1005 the capital matches run-muse exactly
+			//lint:ignore ST1005 the capital is part of the message
 			return "", fmt.Errorf("Codex requires --model or BENCH_CODEX_MODEL")
 		}
 		return strings.TrimSpace(model), nil
@@ -183,7 +183,7 @@ func isPaid(provider string) bool {
 	return provider == "claude-code" || provider == "anthropic"
 }
 
-// DefaultTimeout mirrors run-muse: 300s for paid and Codex,
+// DefaultTimeout is 300s for paid and Codex,
 // 1800s otherwise.
 func DefaultTimeout(provider string) int {
 	if isPaid(provider) || provider == "codex" {
@@ -365,7 +365,7 @@ type ComputedCost struct {
 }
 
 // ComputeCost prices recorded tokens at user rates, or returns
-// nil. It mirrors run-muse compute_cost.
+// nil.
 func ComputeCost(model string, totals *pricing.Tokens, totalsCacheCreation *int64, hasCacheCreation bool, calls []pricing.Tokens, rates map[string]Rates) *ComputedCost {
 	pair, ok := PricingFor(model, rates)
 	if !ok || pair.InputPerMTok == nil || pair.OutputPerMTok == nil {

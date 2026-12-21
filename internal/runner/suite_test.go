@@ -65,7 +65,7 @@ func TestLoadManifestValidation(t *testing.T) {
 			t.Errorf("bad suite must error: %s", bad)
 		}
 	}
-	entries, err := LoadSuite(writeSuiteFile(t,
+	entries, err := loadSuite(writeSuiteFile(t,
 		`{"prompts":[{"name":"a","file":"p.txt"}]}`))
 	if err == nil || entries != nil {
 		// The prompt file does not exist yet in its own temp
@@ -83,7 +83,7 @@ func TestSuitePromptFileRelativeToSuite(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"prompts":[{"name":"a","file":"p.txt"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := LoadSuite(path)
+	entries, err := loadSuite(path)
 	if err != nil || entries[0].Prompt != "from file" {
 		t.Fatalf("entries = %+v err %v", entries, err)
 	}
@@ -207,7 +207,7 @@ func TestSuiteCostBudgetStopsNewEntries(t *testing.T) {
 }
 
 func TestSuiteLoadsShippedGoldenPrompts(t *testing.T) {
-	entries, err := LoadSuite(filepath.Join("..", "..", "golden-prompts.json"))
+	entries, err := loadSuite(filepath.Join("..", "..", "golden-prompts.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

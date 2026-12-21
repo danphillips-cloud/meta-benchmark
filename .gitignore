@@ -14,3 +14,7 @@ AGENTS.md
 CLAUDE.md
 # Local build output. Built with go build, never committed.
 /meta-benchmark
+
+# Profiling output.
+*.test
+*.prof

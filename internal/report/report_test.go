@@ -115,7 +115,7 @@ func TestReportNullVersusZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report.ComparisonID != nil || report.CostUSD != nil || report.Pricing != nil || report.Totals != nil || report.TurnIndex != nil {
-		t.Fatal("want nil pointers where Python holds None")
+		t.Fatal("want nil pointers for missing measurements")
 	}
 	if report.ApprovalMS == nil || *report.ApprovalMS != 0 {
 		t.Fatalf("a recorded 0 approval must stay 0, got %v", report.ApprovalMS)

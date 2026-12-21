@@ -35,7 +35,7 @@ func (t *Totals) pricingTokens() *pricing.Tokens {
 }
 
 // Result holds the report fields one provider run produced,
-// mirroring the result dicts in run-muse.
+// from one provider run.
 type Result struct {
 	SessionID       *string
 	WallMS          int64
@@ -57,6 +57,9 @@ type Result struct {
 	Totals          *Totals
 	BillingMode     *string
 	ReasoningEffort *string
+	// records is the parsed Muse session log, carried so the
+	// time split doesn't parse it a second time.
+	records []muselog.Record
 }
 
 func emptyResult(command string) Result {
@@ -276,21 +279,38 @@ func RunMuseExec(ctx context.Context, prompt, runDir, provider, model string,
 			}
 		}
 	}
+	// Parse the session log once. Calls, the timeline, and the
+	// time split all read it, and a long session runs to
+	// megabytes, so parsing it per consumer was real work at the
+	// end of every run.
+	var records []muselog.Record
+	read := func() []muselog.Call {
+		path := seen.path
+		if path == "" {
+			path, _ = muselog.SessionLogPath(sessionID)
+		}
+		if path == "" {
+			return nil
+		}
+		records = muselog.ReadRecords(path)
+		return muselog.CallsFromRecords(records)
+	}
 	var calls []muselog.Call
 	if provider != "echo" {
-		calls = muselog.HarvestCalls(sessionID)
+		calls = read()
 		// Read the log even after a timeout or Ctrl+C so
 		// finished calls are kept. Only wait for a late flush
 		// when the run exited cleanly.
 		if len(calls) == 0 && proc.ExitCode == 0 {
 			for i := 0; i < 10; i++ {
 				time.Sleep(500 * time.Millisecond)
-				calls = muselog.HarvestCalls(sessionID)
-				if len(calls) > 0 {
+				if calls = read(); len(calls) > 0 {
 					break
 				}
 			}
 		}
+	} else {
+		read()
 	}
 	if calls == nil {
 		calls = []muselog.Call{}
@@ -300,9 +320,9 @@ func RunMuseExec(ctx context.Context, prompt, runDir, provider, model string,
 		SessionID: &sid, WallMS: proc.WallMS, ExitCode: proc.ExitCode,
 		TimedOut: proc.TimedOut, Interrupted: proc.Interrupted,
 		Reply: reply, Calls: ToReportCalls(calls),
-		Timeline: ToReportTimeline(muselog.BuildTimeline(sessionID, float64(proc.WallMS))),
+		Timeline: ToReportTimeline(muselog.TimelineRows(records)),
 		Command:  &command, UsageModel: usageModel,
-		NeedsApproval: proc.NeedsApproval, AllowanceEnd: allowanceEnd,
+		NeedsApproval: proc.NeedsApproval, AllowanceEnd: allowanceEnd, records: records,
 	}
 }
 

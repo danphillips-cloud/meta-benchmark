@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io/fs"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -127,8 +126,8 @@ type Lane struct {
 	LaneCount any `json:"lane_count"`
 }
 
-// pyRound mirrors Python round() with no digits: half to even.
-func pyRound(f float64) int64 {
+// roundHalfEven mirrors Python round() with no digits: half to even.
+func roundHalfEven(f float64) int64 {
 	return int64(math.RoundToEven(f))
 }
 
@@ -180,6 +179,33 @@ func SessionLogPath(sessionID string) (string, bool) {
 	if !ValidID(sessionID) {
 		return "", false
 	}
+	root := SessionsDir()
+	if path := filepath.Join(root, sessionID, "session.jsonl"); exists(path) {
+		return path, true
+	}
+	// Muse lays sessions out by date, so the folder for one id
+	// can be named directly instead of walking every session on
+	// the machine. That walk cost about 150 ms against a few
+	// thousand sessions, and the live watcher repeats the lookup
+	// every 250 ms until a new log appears. Newest date first,
+	// because a live session is nearly always today's.
+	years := dateDirs(root)
+	for _, year := range years {
+		for _, month := range dateDirs(filepath.Join(root, year)) {
+			for _, day := range dateDirs(filepath.Join(root, year, month)) {
+				path := filepath.Join(root, year, month, day, sessionID, "session.jsonl")
+				if exists(path) {
+					return path, true
+				}
+			}
+		}
+	}
+	if len(years) > 0 {
+		return "", false
+	}
+	// No date layout here, so this is a custom or test folder.
+	// Walk it, which is cheap at that size and keeps odd layouts
+	// working.
 	found := ""
 	walkSessionLogs(func(path string, _ fs.DirEntry) bool {
 		if filepath.Base(filepath.Dir(path)) == sessionID {
@@ -189,6 +215,37 @@ func SessionLogPath(sessionID string) (string, bool) {
 		return true
 	})
 	return found, found != ""
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// dateDirs returns the numeric subfolders of dir, newest first.
+func dateDirs(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() && isNumeric(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	slices.Sort(names)
+	slices.Reverse(names)
+	return names
+}
+
+func isNumeric(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // NewestSessionPath returns the most recently modified log.
@@ -249,6 +306,15 @@ func seqKey(r Record) float64 {
 
 // --- recursive walking ---
 
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 // FindModelCompleted yields every model_completed node with a
 // usage object, depth-first.
 func FindModelCompleted(node any) []map[string]any {
@@ -262,7 +328,7 @@ func FindModelCompleted(node any) []map[string]any {
 					out = append(out, n)
 				}
 			}
-			for _, k := range slices.Sorted(maps.Keys(n)) {
+			for _, k := range sortedKeys(n) {
 				walk(n[k])
 			}
 		case []any:
@@ -282,7 +348,7 @@ func FindValue(node any, key string) (any, bool) {
 		if v, present := n[key]; present && jsonval.Truthy(v) {
 			return v, true
 		}
-		for _, k := range slices.Sorted(maps.Keys(n)) {
+		for _, k := range sortedKeys(n) {
 			if found, ok := FindValue(n[k], key); ok {
 				return found, true
 			}
@@ -360,32 +426,12 @@ func TimelineRows(records []Record) []TimelineRow {
 	for i, raw := range raws {
 		row := raw.row
 		if i+1 < len(raws) {
-			d := pyRound(float64(raws[i+1].ts-raw.ts) / 1000)
+			d := roundHalfEven(float64(raws[i+1].ts-raw.ts) / 1000)
 			row.DurationMS = &d
 		}
 		rows = append(rows, row)
 	}
 	return rows
-}
-
-// HarvestCalls reads a session log by id and returns its calls.
-func HarvestCalls(sessionID string) []Call {
-	path, ok := SessionLogPath(sessionID)
-	if !ok {
-		return nil
-	}
-	return CallsFromRecords(ReadRecords(path))
-}
-
-// BuildTimeline reads a session log by id and returns its
-// timeline. The wall argument is accepted for parity with the
-// Python signature and unused there too.
-func BuildTimeline(sessionID string, _ float64) []TimelineRow {
-	path, ok := SessionLogPath(sessionID)
-	if !ok {
-		return nil
-	}
-	return TimelineRows(ReadRecords(path))
 }
 
 // --- metadata ---
@@ -457,7 +503,7 @@ func stalledMS(info *retryState) *int64 {
 	for _, d := range info.delays {
 		delays += d
 	}
-	v := pyRound(info.openings[len(info.openings)-1] - info.openings[0] - float64(delays))
+	v := roundHalfEven(info.openings[len(info.openings)-1] - info.openings[0] - float64(delays))
 	return &v
 }
 
@@ -686,7 +732,7 @@ func TimeSplit(records []Record, wallMS, modelMS *float64) Split {
 				duration, hasDur := jsonval.Number(node["duration_ms"])
 				if hasDone && hasDur {
 					modelIV = append(modelIV, interval{
-						start: done - pyRound(duration*1000), end: done})
+						start: done - roundHalfEven(duration*1000), end: done})
 				}
 			}
 		}
@@ -931,7 +977,7 @@ func SplitTurns(records []Record) []Turn {
 				last = ts
 			}
 		}
-		wallMS := pyRound(float64(last-startUS) / 1000)
+		wallMS := roundHalfEven(float64(last-startUS) / 1000)
 		early := 0
 		for _, e := range seg {
 			doneUS, hasDone := recordedAt(e)

@@ -58,7 +58,7 @@ func TestBrowserCommandSelection(t *testing.T) {
 		{"windows", false, nil, nil},
 	}
 	for i, c := range cases {
-		got := BrowserCommand(c.goos, c.wsl, look(c.have), url)
+		got := browserCommand(c.goos, c.wsl, look(c.have), url)
 		if strings.Join(got, " ") != strings.Join(c.want, " ") {
 			t.Errorf("case %d = %v want %v", i, got, c.want)
 		}
