@@ -21,7 +21,7 @@ paste the run card here
 **Your setup**
 
 - OS (macOS, Linux, or Windows through WSL):
-- Python version (`python3 --version`):
+- meta-benchmark version (`meta-benchmark --version`):
 - Command you ran:
 
 **Screenshot** (optional)

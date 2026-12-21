@@ -1,9 +1,9 @@
-// Package pricing ports lib/pricing.py: published list pricing
+// Package pricing holds published list pricing
 // and subscription allowance maths. Nothing here estimates. Any
 // missing recorded count gives nil, and the caller shows a dash.
 package pricing
 
-import "encoding/json"
+import "meta-benchmark/internal/jsonval"
 
 const (
 	ListSource  = "https://dev.meta.ai/docs/pricing-rate-limits"
@@ -114,22 +114,6 @@ type Delta struct {
 	Weekly *float64 `json:"weekly"`
 }
 
-func asFloat(v any) (float64, bool) {
-	switch n := v.(type) {
-	case float64:
-		return n, true
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	}
-	// bool and every other type land here, like Python's check.
-	return 0, false
-}
-
 func bucket(allowance map[string]any, name string) *Window {
 	raw, ok := allowance[name].(map[string]any)
 	if !ok {
@@ -145,8 +129,8 @@ func bucket(allowance map[string]any, name string) *Window {
 	if !present {
 		resetsRaw = raw["resetsAtMs"]
 	}
-	percent, okPercent := asFloat(percentRaw)
-	resets, okResets := asFloat(resetsRaw)
+	percent, okPercent := jsonval.Number(percentRaw)
+	resets, okResets := jsonval.Number(resetsRaw)
 	if !okPercent || !okResets {
 		return nil
 	}

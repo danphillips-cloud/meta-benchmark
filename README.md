@@ -161,13 +161,11 @@ Other agents work too, and their cards look emptier for honest reasons. On an AP
 
 [Open full size](docs/images/overview-api-light.jpg)
 
-## Windows and the Python predecessor
+## Windows
 
 On Windows, I run it inside WSL2 with Ubuntu. I install WSL from [Microsoft Learn](https://learn.microsoft.com/en-us/windows/wsl/wsl2-install) and keep my work under the Linux home directory, off `/mnt/c`. Then I install the Linux build of Muse inside WSL from [Meta's Muse docs](https://dev.meta.ai/docs/muse-code.md) and run the same installer. Native Windows isn't supported. WSL2 forwards `127.0.0.1`, so the printed page address opens in a Windows browser.
 
-The Go binary replaces a Python tool that still lives in this repo. Go releases v0.2.0 and v0.2.1 shipped clean, and I keep Python only while the binary soaks in normal use. It gets critical and safety fixes during the soak, and I'll remove it in a follow-up change once the soak has run its course. New users should install the binary.
-
-If you already use the Python route, nothing changes for you yet. Clone the repo and run `./run-muse` with the same flags. It needs Python 3.11 through 3.15 on macOS, Linux, or WSL, and CI tests 3.11 and 3.15. An older Python stops with a message. Python writes to `muse-runs/` in the repo root and reads keys from a `.env` there, while the binary works in whatever folder you run it from. Both read and write the same run record format. Only the binary has `--version` and `serve`.
+This tool started as a Python script. I rewrote it in Go, ran both side by side through paired runs and two clean releases, then I removed the Python version once the binary had soaked in normal use. Your existing `muse-runs/` history still works. The record format didn't change. One difference matters if you're coming from the old clone. Python always wrote to the repo root, and the binary works in whatever folder you run it from.
 
 ## Configuration
 

@@ -9,11 +9,9 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
-)
 
-// These cases mirror the muse_log tests in tests/test_tool.py
-// (HarvestTest, LogParsingFixTest, VisibilityTest,
-// ReportingAccuracyTest). The Python tests are the spec.
+	"meta-benchmark/internal/jsonval"
+)
 
 func records(t *testing.T, name string) []Record {
 	t.Helper()
@@ -41,7 +39,7 @@ func eqI(t *testing.T, label string, got *int64, want int64) {
 	}
 }
 
-func anyNum(v any) (float64, bool) { return numVal(v) }
+func anyNum(v any) (float64, bool) { return jsonval.Number(v) }
 
 const sessionRecord = `{"recorded_at":1792791769858843,"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"model_completed","duration_ms":10474,"usage":{"input_tokens":31651,"output_tokens":35,"cached_tokens":0,"reasoning_tokens":25}}}}`
 
@@ -186,8 +184,8 @@ func TestCallStartedBeforeTurnMakesModelTimeUnknown(t *testing.T) {
 	}
 	// Turn 2 opens at 60.1 s. Its call lands at 65.3 s. At 9 s
 	// long it started at 56.3 s, inside turn 1.
-	payload, _ := asMap(recs[17]["payload"])
-	event, _ := asMap(payload["event"])
+	payload, _ := jsonval.Map(recs[17]["payload"])
+	event, _ := jsonval.Map(payload["event"])
 	event["duration_ms"] = json.Number("9000")
 	turns = SplitTurns(recs)
 	if turns[1].CallsStartedBeforeTurn != 1 {

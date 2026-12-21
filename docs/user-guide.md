@@ -6,7 +6,7 @@ Use this tool to answer questions like “How long did this task take?” and �
 
 ## Set up
 
-This guide follows the installed Go binary, which is the route I recommend. [Install it first](../README.md#install-and-get-a-first-result) if you haven't yet. The soaking Python predecessor takes the same flags from a clone of the repo, but its data folder and `.env` sit in the repo root. The README covers that difference.
+This guide follows the installed binary. [Install it first](../README.md#install-and-get-a-first-result) if you haven't yet.
 
 You need a terminal on macOS or Linux, or a Linux shell in WSL on Windows. Install the Muse Code CLI, then use `command -v muse` and `command -v meta-benchmark` to check that your shell can find both. If the second one comes up empty, `~/.local/bin` isn't on your `PATH` yet. The installer prints the exact line to add. Sign in with `muse login`, using the account that holds your subscription. The benchmark defaults to Wonder Full, which Meta includes on its Power Usage and Maximum Usage plans, so name a model explicitly if your plan differs. [Meta setup](https://dev.meta.ai/docs/overview) · [Wonder availability](https://dev.meta.ai/docs/muse-wonder)
 
@@ -165,7 +165,7 @@ Run the same suite across harness versions to look for a change. A row groups ma
 
 ## Find files and remove a run
 
-Use the ID printed on the UI line or shown in the saved report. The binary writes under `./muse-runs` in the folder you ran it from, or under `META_BENCHMARK_HOME` when you set that. The Python predecessor always writes in the repo root, which is worth remembering if a run seems to have vanished. A typical fresh Muse run looks like this:
+Use the ID printed on the UI line or shown in the saved report. The binary writes under `./muse-runs` in the folder you ran it from, or under `META_BENCHMARK_HOME` when you set that. A typical fresh Muse run looks like this:
 
 ```text
 muse-runs/
@@ -194,8 +194,8 @@ To remove a result, copy any files you want to keep, select it in **Runs**, choo
 | Completed, but a check failed | Inspect the exact reply substring or relative workspace filename. Check case, location and contents. The task-check list in report.json identifies which condition failed. |
 | Resume skipped a different model or prompt | Check the manifest state file's entry name and round. Start with `--resume --fresh` when you want new measurements. |
 | Echo fails, or `meta-benchmark` isn't found | Echo calls no model, but it's a provider inside Muse, so the Muse binary still has to be installed. Check `command -v muse`. For the benchmark itself, check that `~/.local/bin` is on your `PATH`, which the installer warns about. |
-| Page shows an old version, or no page at all | A stale server the launcher can prove it started gets restarted for you, whichever language started it. One it can't prove is left alone with a message naming the port, because signalling a stranger's process would be worse. Stop that server yourself or set `PORT` to another port. Recording continues either way. |
-| Runs aren't where you expected | The binary writes `./muse-runs` in the folder you ran it from, while the Python predecessor writes in the repo root. Running the binary from a new folder starts a new, empty history. Set `META_BENCHMARK_HOME` if you want one home for everything. |
+| Page shows an old version, or no page at all | A stale server the launcher can prove it started gets restarted for you, One it can't prove is left alone with a message naming the port, because signalling a stranger's process would be worse. Stop that server yourself or set `PORT` to another port. Recording continues either way. |
+| Runs aren't where you expected | The binary writes `./muse-runs` in the folder you ran it from. The old Python version always used the repo root, so history from that era lives there. Running the binary from a new folder starts a new, empty history. Set `META_BENCHMARK_HOME` if you want one home for everything. |
 | Suite stops on an unknown key, provider or timeout | That's deliberate. The error names the key, so check the spelling against `max_cost_usd`, `concurrency` and the rest above. Providers must be `meta`, `echo`, `anthropic`, `claude-code` or `codex`, and timeouts must be at least one second. Nothing has run or been billed at that point. |
 | Default suite ran the wrong prompts | A `golden-prompts.json` in your working folder wins over the copy inside the binary, even when it doesn't parse. Rename it, or name the file you meant. A named file that doesn't exist is an error rather than a quiet fallback. |
 | Budget didn't cap the spending | `max_cost_usd` counts recorded charges only. Codex, unpriced models, and runs whose usage came back incomplete can spend outside that total, and the dry run says so. A warning names any entry that finished with no counted cost. Treat the budget as a brake, not an account cap. |

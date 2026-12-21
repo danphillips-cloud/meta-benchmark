@@ -5,11 +5,9 @@ Thanks for looking. This file is the short version of the house rules so a chang
 ## Before you start
 
 - `main` is protected. Work on a branch and open a pull request.
-- Python is stdlib only and supports Python 3.11 through 3.15. Python tests use `unittest` only.
 - Go is stdlib only. The module has no dependencies. Do not add one without discussion first.
 - No new npm packages. If one is ever approved, pin the exact version.
-- Python and Go mirror each other, and the installed Go binary is the route users take. A behaviour change usually needs both sides, with tests in both suites. CI runs Go on Ubuntu and macOS.
-- Python is soaking, not growing. It gets critical and safety fixes while the Go binary proves itself, and it goes away in a follow-up change. Don't build new features on the Python side alone.
+- CI runs Go on Ubuntu and macOS, with the race detector on Ubuntu.
 
 ## Run the tests
 
@@ -17,7 +15,6 @@ All suites must pass before a change is done. Add tests for new behaviour.
 
 ```sh
 go vet ./... && go test ./...
-python3 tests/test_tool.py
 cd frontend && npm ci && npm test
 ```
 
@@ -29,24 +26,30 @@ A useful smoke run that costs nothing:
 go run ./cmd/meta-benchmark --provider echo "hi"
 ```
 
-Echo calls no model. It still needs the Muse binary installed, because echo is a provider inside Muse itself. Don't run `./run-muse` directly while you work. The launcher loads `.env` at startup, so even `--help` touches real keys when that file is present. Tests use a loader that hides the file, and a real Python launcher run belongs to whoever owns those keys.
+Echo calls no model. It still needs the Muse binary installed, because echo is a provider inside Muse itself. Run it from a scratch folder. A run in the repo root picks up real keys from `.env` and writes into real run history, and neither belongs in a patch.
 
 ## Rules that catch people out
 
 - Never estimate a number. If the log did not record it, the value is empty and the page shows a dash.
 - Never read, print, or create `.env` in a patch. It holds API keys and is gitignored for a reason.
 - `muse-runs/` holds local run data and is gitignored. Do not commit run output.
-- The results server is read-only apart from run deletion. It never uses an API key and binds `127.0.0.1` only. Keep it that way in both `lib/server.py` and `internal/server`.
-- If you change the server or the page, bump the `VERSION` constant in both server implementations so launchers restart a stale server instead of reusing it.
+- The results server is read-only apart from run deletion. It never uses an API key and binds `127.0.0.1` only. Keep `internal/server` that way.
+- If you change the server or the page, bump `Version` in `internal/server/server.go` so launchers restart a stale server instead of reusing it.
 - Tests must use random free ports. Never write a test against port 8765.
 - Paid paths need care, and the list is longer than it looks. `--provider anthropic`, `--provider claude-code`, `--compare claude` and `--compare custom` bill API keys. `--provider codex` can bill one too when Codex is signed in with an API key, and so can a Muse run on an API-key login. Don't make a paid run unless the person paying asked for that exact run. Default tests and examples to echo or subscription Muse runs, and put the cost warning before the command in docs.
+
+## Dependencies
+
+Go uses its standard library only, and the page carries React, React Router, and esbuild. A new library has to replace substantially more than it adds, and the standard library or the platform has to genuinely fall short first. The publisher should be the project itself rather than a lookalike name, with a provenance attestation where the registry supports one. Keep the transitive tree small enough to read, and question anything that runs an install script. Pin the exact version, keep the lockfile integrity hashes, and run an audit before adopting. Nothing new gets near API keys, run data, or the network unless that's the job it was hired for.
+
+Actions pin to full commit SHAs, and Dependabot proposes updates weekly with a seven day cooldown. Security updates don't wait for the cooldown. Review a Dependabot pull request like any other change. A frontend one still needs the rebuilt bundle and the server version bump.
 
 ## Writing
 
 - No em dashes in the README or `docs/`.
 - No semicolons in text users see. That includes the README, the results page, and terminal output. Short sentences win.
 - The README owns install and the first result. The user guide owns how the tool works, the glossary owns definitions, and the prompt gallery owns prompts. Link across rather than repeating a section.
-- Every command, flag, port and version in the docs has to match the code. The Go binary's `--help` is safe to run. Read the Python argparse code instead of running that launcher.
+- Every command, flag, port and version in the docs has to match the code. The binary's `--help` is safe to run.
 - Reports and pull request notes stay short. Lead with what changed, then what you tested, then what you did not test.
 
 ## Releases
@@ -55,6 +58,6 @@ Releases are manual and maintainer-owned. Do not tag, publish, or announce a rel
 
 ## Layout
 
-- `cmd/` and `internal/` are the Go binary users install. `run-muse` and `lib/` are the Python predecessor it mirrors, kept for the soak.
+- `cmd/` and `internal/` are the Go binary users install.
 - `frontend/src` builds into `web/`. `testdata/` holds parser fixtures and golden runs.
-- `scripts/live_check.py` drives maintainer live parity checks between the Python and Go implementations. Its runbook is maintainer-local and isn't in this repo, so there's no public guide to running it. Leave it alone in a contribution.
+- `scripts/make_golden.go` regenerates the golden fixtures. Run it only after a deliberate contract change.

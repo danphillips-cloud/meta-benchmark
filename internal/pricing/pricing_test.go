@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// These cases mirror PricingTest in tests/test_tool.py. The
-// Python tests are the spec.
-
 func i64(v int64) *int64 { return &v }
 
 func loadUsage(t *testing.T) map[string]any {

@@ -346,12 +346,15 @@ func (u *UI) openBrowser(url string) {
 		u.OpenBrowser(url)
 		return
 	}
-	argv := browserCommand(runtime.GOOS, IsWSL(os.Getenv, readOSRelease()), exec.LookPath, url)
+	argv := browserCommand(runtime.GOOS, RunningInWSL(), exec.LookPath, url)
 	if len(argv) == 0 {
 		return
 	}
 	_ = exec.Command(argv[0], argv[1:]...).Run()
 }
+
+// RunningInWSL checks this process against the WSL markers.
+func RunningInWSL() bool { return IsWSL(os.Getenv, readOSRelease()) }
 
 func readOSRelease() string {
 	data, err := os.ReadFile("/proc/sys/kernel/osrelease")

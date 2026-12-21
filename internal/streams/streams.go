@@ -1,13 +1,13 @@
-// Package streams ports lib/claude_stream.py and
-// lib/codex_stream.py. One tracker is shared by the finished
+// Package streams parses Claude Code and Codex streams. One
+// tracker is shared by the finished
 // report parse and the live view, so a call, a running tool,
 // and a live state mean the same thing everywhere.
 package streams
 
 import (
-	"bytes"
-	"encoding/json"
 	"sort"
+
+	"meta-benchmark/internal/jsonval"
 )
 
 // Stamped is one stream line with its arrival time in ms. A nil
@@ -76,91 +76,13 @@ type Live struct {
 	LiveState State
 }
 
-func asMap(v any) (map[string]any, bool) {
-	m, ok := v.(map[string]any)
-	return m, ok
-}
-
-func numVal(v any) (float64, bool) {
-	switch n := v.(type) {
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	case float64:
-		return n, true
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	}
-	return 0, false
-}
-
-func intPtr(v any) *int64 {
-	switch n := v.(type) {
-	case json.Number:
-		if i, err := n.Int64(); err == nil {
-			return &i
-		}
-		if f, err := n.Float64(); err == nil && f == float64(int64(f)) {
-			i := int64(f)
-			return &i
-		}
-	case float64:
-		i := int64(n)
-		if float64(i) == n {
-			return &i
-		}
-	case int:
-		i := int64(n)
-		return &i
-	case int64:
-		return &n
-	}
-	return nil
-}
-
-func numPtr(v any) *float64 {
-	if f, ok := numVal(v); ok {
-		return &f
-	}
-	return nil
-}
-
-func strPtr(v any) *string {
-	if s, ok := v.(string); ok {
-		return &s
-	}
-	return nil
-}
-
-func truthy(v any) bool {
-	switch n := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return n
-	case string:
-		return n != ""
-	case []any:
-		return len(n) > 0
-	case map[string]any:
-		return len(n) > 0
-	default:
-		if f, ok := numVal(v); ok {
-			return f != 0
-		}
-		return true
-	}
-}
-
 // InputWithCache returns input tokens including cache, or nil.
 // Strict: if any part was not recorded the total is unknown.
 func InputWithCache(usage map[string]any) *int64 {
 	var sum int64
 	for _, key := range []string{
 		"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
-		v := intPtr(usage[key])
+		v := jsonval.IntPtr(usage[key])
 		if v == nil {
 			return nil
 		}
@@ -170,7 +92,7 @@ func InputWithCache(usage map[string]any) *int64 {
 }
 
 func contentBlocks(event map[string]any) []any {
-	message, _ := asMap(event["message"])
+	message, _ := jsonval.Map(event["message"])
 	content, _ := message["content"].([]any)
 	return content
 }
@@ -211,14 +133,14 @@ func (t *Tracker) FeedLiveEvent(event map[string]any) (Call, bool) {
 	t.seenAny = true
 	switch event["type"] {
 	case "assistant":
-		msg, _ := asMap(event["message"])
+		msg, _ := jsonval.Map(event["message"])
 		// A "<synthetic>" message carries an error. It is not
 		// a model call and holds no real tool work.
 		if msg["model"] == "<synthetic>" {
 			return Call{}, false
 		}
 		for _, item := range contentBlocks(event) {
-			block, ok := asMap(item)
+			block, ok := jsonval.Map(item)
 			if !ok || block["type"] != "tool_use" {
 				continue
 			}
@@ -229,7 +151,7 @@ func (t *Tracker) FeedLiveEvent(event map[string]any) (Call, bool) {
 			if _, seen := t.tools[id]; !seen {
 				t.toolOrder = append(t.toolOrder, id)
 			}
-			t.tools[id] = strPtr(block["name"])
+			t.tools[id] = jsonval.StringPtr(block["name"])
 		}
 		if mid, isStr := msg["id"].(string); isStr && mid != "" {
 			if t.ids[mid] {
@@ -237,7 +159,7 @@ func (t *Tracker) FeedLiveEvent(event map[string]any) (Call, bool) {
 			}
 			t.ids[mid] = true
 		}
-		usage, _ := asMap(msg["usage"])
+		usage, _ := jsonval.Map(msg["usage"])
 		if model, isStr := msg["model"].(string); isStr && model != "" {
 			m := model
 			t.usageModel = &m
@@ -248,15 +170,15 @@ func (t *Tracker) FeedLiveEvent(event map[string]any) (Call, bool) {
 		if withCache := InputWithCache(usage); withCache != nil && *withCache != 0 {
 			inputTokens = withCache
 		}
-		call := Call{Model: strPtr(msg["model"]), InputTokens: inputTokens}
+		call := Call{Model: jsonval.StringPtr(msg["model"]), InputTokens: inputTokens}
 		if inputTokens != nil {
-			call.CachedTokens = intPtr(usage["cache_read_input_tokens"])
+			call.CachedTokens = jsonval.IntPtr(usage["cache_read_input_tokens"])
 		}
 		t.calls = append(t.calls, call)
 		return call, true
 	case "user":
 		for _, item := range contentBlocks(event) {
-			block, ok := asMap(item)
+			block, ok := jsonval.Map(item)
 			if !ok || block["type"] != "tool_result" {
 				continue
 			}
@@ -294,13 +216,11 @@ type stampedEvent struct {
 func eventsFromLines(stamped []Stamped) []stampedEvent {
 	var events []stampedEvent
 	for _, s := range stamped {
-		dec := json.NewDecoder(bytes.NewReader([]byte(s.Line)))
-		dec.UseNumber()
 		var v any
-		if err := dec.Decode(&v); err != nil {
+		if err := jsonval.Decode([]byte(s.Line), &v); err != nil {
 			continue
 		}
-		if m, ok := asMap(v); ok {
+		if m, ok := jsonval.Map(v); ok {
 			events = append(events, stampedEvent{arrival: s.ArrivalMS, event: m})
 		}
 	}
@@ -315,7 +235,7 @@ func parseEvents(events []stampedEvent) Parsed {
 	for i, se := range events {
 		e := se.event
 		if sessionID == nil || *sessionID == "" {
-			sessionID = strPtr(e["session_id"])
+			sessionID = jsonval.StringPtr(e["session_id"])
 			if sessionID != nil && *sessionID == "" {
 				sessionID = nil
 			}
@@ -325,7 +245,7 @@ func parseEvents(events []stampedEvent) Parsed {
 		if label == "" {
 			label = "event"
 		}
-		if truthy(e["subtype"]) {
+		if jsonval.Truthy(e["subtype"]) {
 			if sub, isStr := e["subtype"].(string); isStr {
 				label += " " + sub
 			}
@@ -338,7 +258,7 @@ func parseEvents(events []stampedEvent) Parsed {
 			duration = &d
 		}
 		timeline = append(timeline, TimelineRow{
-			At: strPtr(e["timestamp"]), Operation: label, DurationMS: duration})
+			At: jsonval.StringPtr(e["timestamp"]), Operation: label, DurationMS: duration})
 		tracker.FeedLiveEvent(e)
 		if etype == "result" {
 			result = e
@@ -355,26 +275,26 @@ func parseEvents(events []stampedEvent) Parsed {
 		parsed.Timeline = []TimelineRow{}
 	}
 	if result != nil {
-		usage, _ := asMap(result["usage"])
-		if sid := strPtr(result["session_id"]); sid != nil && *sid != "" {
+		usage, _ := jsonval.Map(result["usage"])
+		if sid := jsonval.StringPtr(result["session_id"]); sid != nil && *sid != "" {
 			parsed.SessionID = sid
 		}
 		if reply, isStr := result["result"].(string); isStr {
 			parsed.Reply = reply
 		}
-		parsed.APIMS = numPtr(result["duration_api_ms"])
-		parsed.TTFTMS = numPtr(result["ttft_ms"])
-		parsed.NumTurns = intPtr(result["num_turns"])
-		parsed.CostUSD = numPtr(result["total_cost_usd"])
-		parsed.IsError = truthy(result["is_error"])
+		parsed.APIMS = jsonval.NumberPtr(result["duration_api_ms"])
+		parsed.TTFTMS = jsonval.NumberPtr(result["ttft_ms"])
+		parsed.NumTurns = jsonval.IntPtr(result["num_turns"])
+		parsed.CostUSD = jsonval.NumberPtr(result["total_cost_usd"])
+		parsed.IsError = jsonval.Truthy(result["is_error"])
 		parsed.APIErrorStatus = result["api_error_status"]
 		parsed.Totals = &Totals{
 			InputTokens:  InputWithCache(usage),
-			OutputTokens: intPtr(usage["output_tokens"]),
-			CachedTokens: intPtr(usage["cache_read_input_tokens"]),
+			OutputTokens: jsonval.IntPtr(usage["output_tokens"]),
+			CachedTokens: jsonval.IntPtr(usage["cache_read_input_tokens"]),
 		}
 		if parsed.UsageModel == nil {
-			if modelUsage, ok := asMap(result["modelUsage"]); ok && len(modelUsage) > 0 {
+			if modelUsage, ok := jsonval.Map(result["modelUsage"]); ok && len(modelUsage) > 0 {
 				keys := make([]string, 0, len(modelUsage))
 				for k := range modelUsage {
 					keys = append(keys, k)

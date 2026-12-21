@@ -1,11 +1,9 @@
-// Package runner ports the run_prompt core of run-muse:
-// registering a run, driving one provider, and recording the
-// final report. Step 4 covers the Muse paths (meta and echo).
-// Other providers land in step 5 and are refused plainly here.
+// Package runner registers a run, drives one provider, and
+// records the final report. Compare, suites, watch, retro, and
+// the UI lifecycle live here too.
 package runner
 
 import (
-	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/hex"
@@ -20,6 +18,7 @@ import (
 	"unicode"
 
 	"meta-benchmark/internal/indexlock"
+	"meta-benchmark/internal/jsonval"
 	"meta-benchmark/internal/muselog"
 	"meta-benchmark/internal/pricing"
 	"meta-benchmark/internal/report"
@@ -150,7 +149,7 @@ func (r *Runner) newRunDir() (string, string, error) {
 }
 
 func (r *Runner) appendIndex(value any) error {
-	body, err := marshalJSON(value)
+	body, err := jsonval.Marshal(value)
 	if err != nil {
 		return err
 	}
@@ -166,38 +165,17 @@ func (r *Runner) appendIndex(value any) error {
 	})
 }
 
-func marshalJSON(value any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(value); err != nil {
-		return nil, err
-	}
-	return bytes.TrimRight(buf.Bytes(), "\n"), nil
-}
-
-func marshalIndent(value any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(value); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
 // WriteRun writes report.json and appends the summary line,
 // exactly like run-muse write_run.
 func (r *Runner) WriteRun(runDir string, rep report.Report) error {
-	body, err := marshalIndent(rep)
+	body, err := jsonval.MarshalIndent(rep)
 	if err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(runDir, "report.json"), body, 0o644); err != nil {
 		return err
 	}
-	summaryRaw, err := marshalJSON(rep)
+	summaryRaw, err := jsonval.Marshal(rep)
 	if err != nil {
 		return err
 	}

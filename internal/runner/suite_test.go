@@ -11,9 +11,6 @@ import (
 	"meta-benchmark/internal/pricing"
 )
 
-// Mirrors SuiteTest behaviours from tests/test_tool.py at the
-// level this step owns: load, plan, run, resume, budgets.
-
 func suiteRunner(t *testing.T, execFn MuseExecFunc) (*Runner, *strings.Builder) {
 	t.Helper()
 	t.Setenv("MUSE_SESSIONS_DIR", t.TempDir())

@@ -11,9 +11,6 @@ import (
 	"meta-benchmark/internal/pricing"
 )
 
-// Mirrors ExitCodeTest compare aggregation and RaceTest intent
-// from tests/test_tool.py.
-
 func statusResult(status string) Result {
 	result := fakeResult(Result{})
 	switch status {

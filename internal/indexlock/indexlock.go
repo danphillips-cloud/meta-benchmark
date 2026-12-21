@@ -1,8 +1,7 @@
-// Package indexlock ports lib/index_lock.py: the
-// cross-process lock for index.jsonl writers. It flocks
-// index.jsonl.lock beside the index, the same file the Python
-// runner and server use, so all writers exclude each other
-// while both versions exist. The lock file is never deleted.
+// Package indexlock is the cross-process lock for index.jsonl
+// writers. It flocks index.jsonl.lock beside the index, so the
+// runner's appends and the server's deletes exclude each other.
+// The lock file is never deleted.
 package indexlock
 
 import (

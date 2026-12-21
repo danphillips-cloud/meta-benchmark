@@ -1,4 +1,4 @@
-// Package server ports lib/server.py: the local log viewer.
+// Package server is the local log viewer.
 // It reads muse-runs/index.jsonl and serves it to the UI. It
 // writes run data only to delete runs the user asks to delete.
 // No API key is used here, and it binds 127.0.0.1 only.
@@ -18,9 +18,9 @@ import (
 	"sync/atomic"
 )
 
-// Version mirrors lib/server.py VERSION. Bump both together
-// while both servers exist, so launchers restart stale servers.
-const Version = 81
+// Version bumps once per server or page change, so a launcher
+// restarts a stale server instead of reusing it.
+const Version = 82
 
 // MaxBody is the largest POST body accepted. A delete body is a
 // few dozen bytes.

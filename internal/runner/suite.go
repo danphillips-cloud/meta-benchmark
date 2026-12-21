@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"meta-benchmark/internal/jsonval"
 	"meta-benchmark/internal/pricing"
 )
 
@@ -64,10 +64,8 @@ func decodeSuiteData(path string, data []byte) (any, error) {
 	if !isValidUTF8(data) {
 		return nil, fmt.Errorf("suite file %s is not valid UTF-8 text", path)
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
 	var value any
-	if err := dec.Decode(&value); err != nil {
+	if err := jsonval.Decode(data, &value); err != nil {
 		return nil, fmt.Errorf("suite file %s is not valid JSON", path)
 	}
 	return value, nil
@@ -125,19 +123,6 @@ func hasDotDot(p string) bool {
 		}
 	}
 	return false
-}
-
-func exactInt(v any) (int64, bool) {
-	switch n := v.(type) {
-	case json.Number:
-		i, err := n.Int64()
-		return i, err == nil
-	case float64:
-		if n == float64(int64(n)) {
-			return int64(n), true
-		}
-	}
-	return 0, false
 }
 
 func rejectUnknown(m map[string]any, where string, allowed ...string) error {
@@ -223,7 +208,7 @@ func suiteEntries(data any, path string) ([]SuiteEntry, error) {
 		}
 		var entryTimeout *int
 		if rawTimeout, present := entry["timeout_seconds"]; present && rawTimeout != nil {
-			v, isInt := exactInt(rawTimeout)
+			v, isInt := jsonval.ExactInt(rawTimeout)
 			if _, isBool := rawTimeout.(bool); isBool || !isInt || v < 1 {
 				return nil, fmt.Errorf("suite entry '%s' needs 'timeout_seconds' to be a whole number of seconds, at least 1", name)
 			}
@@ -275,27 +260,6 @@ func suiteEntries(data any, path string) ([]SuiteEntry, error) {
 	return entries, nil
 }
 
-func truthyValue(v any) bool {
-	switch n := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return n
-	case string:
-		return n != ""
-	case []any:
-		return len(n) > 0
-	case map[string]any:
-		return len(n) > 0
-	case json.Number:
-		f, _ := n.Float64()
-		return f != 0
-	case float64:
-		return n != 0
-	}
-	return true
-}
-
 // LoadSuite reads a golden prompts file.
 func LoadSuite(path string) ([]SuiteEntry, error) {
 	data, err := readSuiteData(path)
@@ -313,29 +277,18 @@ func positiveNumber(value any, key string, whole bool) (*float64, error) {
 		return nil, fmt.Errorf("suite settings need '%s' to be a positive number", key)
 	}
 	if whole {
-		v, ok := exactInt(value)
+		v, ok := jsonval.ExactInt(value)
 		if !ok || v < 1 {
 			return nil, fmt.Errorf("suite settings need '%s' to be a positive number", key)
 		}
 		f := float64(v)
 		return &f, nil
 	}
-	f, ok := numberValue(value)
+	f, ok := jsonval.Number(value)
 	if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
 		return nil, fmt.Errorf("suite settings need '%s' to be a positive number", key)
 	}
 	return &f, nil
-}
-
-func numberValue(v any) (float64, bool) {
-	switch n := v.(type) {
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	case float64:
-		return n, true
-	}
-	return 0, false
 }
 
 // LoadManifest reads a suite file plus its settings block.
@@ -386,7 +339,7 @@ func parseManifest(path string, data any) (*Manifest, error) {
 	}
 	concurrency := int64(1)
 	if raw, present := rawSettings["concurrency"]; present {
-		v, ok := exactInt(raw)
+		v, ok := jsonval.ExactInt(raw)
 		if _, isBool := raw.(bool); isBool || !ok || v < 1 || v > 8 {
 			return nil, fmt.Errorf("suite settings need 'concurrency' to be a whole number from 1 to 8")
 		}
@@ -394,7 +347,7 @@ func parseManifest(path string, data any) (*Manifest, error) {
 	}
 	var settingsTimeout *int
 	if raw, present := rawSettings["timeout_seconds"]; present && raw != nil {
-		v, ok := exactInt(raw)
+		v, ok := jsonval.ExactInt(raw)
 		if _, isBool := raw.(bool); isBool || !ok || v < 1 {
 			return nil, fmt.Errorf("suite settings need 'timeout_seconds' to be a whole number of seconds, at least 1")
 		}
@@ -476,7 +429,7 @@ func EffectiveTimeout(entry SuiteEntry, settings SuiteSettings, cliTimeout *int)
 func (r *Runner) PreviousSuiteVersion(provider string) *string {
 	var last *string
 	for _, entry := range r.indexEntries() {
-		if truthyValue(entry["suite_id"]) &&
+		if jsonval.Truthy(entry["suite_id"]) &&
 			entryStr(entry, "provider") == provider {
 			if v, ok := entry["harness_version"].(string); ok && v != "" {
 				value := v
@@ -529,9 +482,7 @@ func LoadState(path string) (*SuiteState, error) {
 		return nil, err
 	}
 	var state SuiteState
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	if err := dec.Decode(&state); err != nil {
+	if err := jsonval.Decode(data, &state); err != nil {
 		return nil, fmt.Errorf("state file %s is not valid JSON. Fix it or delete it and start again", statePath)
 	}
 	if state.Manifest != filepath.Base(path) || state.SuiteID == "" || state.Entries == nil {
@@ -545,7 +496,7 @@ func LoadState(path string) (*SuiteState, error) {
 func SaveState(path string, state *SuiteState) error {
 	statePath := SuiteStatePath(path)
 	tmp := statePath + ".tmp"
-	body, err := marshalIndentValue(state)
+	body, err := jsonval.MarshalIndent(state)
 	if err != nil {
 		return err
 	}
@@ -553,17 +504,6 @@ func SaveState(path string, state *SuiteState) error {
 		return err
 	}
 	return os.Rename(tmp, statePath)
-}
-
-func marshalIndentValue(value any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(value); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }
 
 func entryModel(entry SuiteEntry) string {
