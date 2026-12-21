@@ -4,15 +4,13 @@ muse-runs/
 *.state.json*
 # Local notes: research, resume notes, and draft reports stay local.
 .docs/
-__pycache__/
 frontend/node_modules/
 # Temp bundle from the view tests, removed after each run.
 frontend/.view-tests-*/
 .env
-*.pyc
 .DS_Store
 # Agent rules stay local.
 AGENTS.md
 CLAUDE.md
-# Go spike build output (step 0). Built with go build, never committed.
+# Local build output. Built with go build, never committed.
 /meta-benchmark

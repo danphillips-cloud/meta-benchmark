@@ -9,9 +9,6 @@ import (
 	"meta-benchmark/internal/pricing"
 )
 
-// Mirrors DotenvTest, DefaultModelTest, and the parse and
-// compute parts of PricingTest in tests/test_tool.py.
-
 func TestDotenvParsingAndEnvWins(t *testing.T) {
 	keys := []string{"BENCH_DOTENV_PLAIN", "BENCH_DOTENV_QUOTED", "BENCH_DOTENV_SINGLE",
 		"BENCH_DOTENV_SPACED", "BENCH_DOTENV_EQUALS", "BENCH_DOTENV_WINS"}

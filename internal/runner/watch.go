@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"meta-benchmark/internal/jsonval"
 	"meta-benchmark/internal/muselog"
 	"meta-benchmark/internal/report"
 )
@@ -116,7 +117,7 @@ func (r *Runner) RunWatch(ctx context.Context, sessionArg string) error {
 		records := muselog.ReadRecords(path)
 		for _, turn := range muselog.SplitTurns(records) {
 			if !recorded[turn.Index] {
-				if _, err := r.RecordWatchTurn(turn, sessionID, "muse-watch", "./run-muse --watch", false); err != nil {
+				if _, err := r.RecordWatchTurn(turn, sessionID, "muse-watch", "meta-benchmark --watch", false); err != nil {
 					return records, err
 				}
 				recorded[turn.Index] = true
@@ -167,9 +168,7 @@ func (r *Runner) indexEntries() []map[string]any {
 			continue
 		}
 		var m map[string]any
-		dec := json.NewDecoder(bytes.NewReader(line))
-		dec.UseNumber()
-		if err := dec.Decode(&m); err == nil {
+		if err := jsonval.Decode(line, &m); err == nil {
 			entries = append(entries, m)
 		}
 	}
@@ -359,7 +358,7 @@ func (r *Runner) RunRetro() error {
 		provider, _ := repair.Entry["provider"].(string)
 		command, _ := repair.Entry["command"].(string)
 		if command == "" {
-			command = "./run-muse --retro"
+			command = "meta-benchmark --retro"
 		}
 		sid, _ := repair.Entry["session_id"].(string)
 		if _, err := r.writeTurn(repair.Turn, sid, provider, command, runID, runDir); err != nil {
@@ -379,7 +378,7 @@ func (r *Runner) RunRetro() error {
 	landed := map[string]int{}
 	imported := 0
 	for _, p := range plan {
-		if _, err := r.RecordWatchTurn(p.Turn, p.SessionID, "muse-retro", "./run-muse --retro", true); err != nil {
+		if _, err := r.RecordWatchTurn(p.Turn, p.SessionID, "muse-retro", "meta-benchmark --retro", true); err != nil {
 			return err
 		}
 		landed[p.SessionID]++

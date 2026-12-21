@@ -1,6 +1,5 @@
-// Command meta-benchmark is the Go launcher. It mirrors
-// ./run-muse across providers, compare, watch, retro, and
-// suites (steps 4 and 5 of the Go rewrite).
+// Command meta-benchmark is the launcher. It covers single
+// runs, compare, watch, retro, suites, and the results page.
 package main
 
 import (
@@ -197,14 +196,6 @@ func parseArgs(argv []string) (cliArgs, string, int) {
 	return args, "", -1
 }
 
-func readOSReleaseForCLI() string {
-	data, err := os.ReadFile("/proc/sys/kernel/osrelease")
-	if err != nil {
-		return ""
-	}
-	return string(data)
-}
-
 func run(argv []string) int {
 	// A launcher started from a non-interactive shell inherits
 	// SIGINT as ignored. Restore the default disposition first,
@@ -291,7 +282,7 @@ func run(argv []string) int {
 		return code
 	}
 	if warning := runner.DataDirWarning(dataDir,
-		runner.IsWSL(os.Getenv, readOSReleaseForCLI())); warning != "" {
+		runner.RunningInWSL()); warning != "" {
 		fmt.Fprintln(os.Stderr, warning)
 	}
 	if _, err := runner.EnvPricing(); err != nil {

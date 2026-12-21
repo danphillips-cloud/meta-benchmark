@@ -10,7 +10,6 @@ import (
 )
 
 // These cases mirror ClaudeStreamTest, ClaudeLiveTest and
-// CodexTest in tests/test_tool.py. The Python tests are the spec.
 
 func fixtureLines(t *testing.T, name string) []string {
 	t.Helper()

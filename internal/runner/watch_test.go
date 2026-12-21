@@ -29,7 +29,7 @@ func TestRecordWatchTurn(t *testing.T) {
 		t.Fatalf("turns = %d", len(turns))
 	}
 	r := quietRunner(t)
-	rep, err := r.RecordWatchTurn(turns[0], "fake-session", "muse-watch", "./run-muse --watch", true)
+	rep, err := r.RecordWatchTurn(turns[0], "fake-session", "muse-watch", "meta-benchmark --watch", true)
 	if err != nil {
 		t.Fatal(err)
 	}

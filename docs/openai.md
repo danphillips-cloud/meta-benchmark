@@ -129,6 +129,6 @@ The settings target automatic instructions, memories, skills and integrations. N
 
 The exact command, including `--strict-config`, ran successfully on `codex-cli 0.167.0-alpha.4.1`. Real Codex pairs also ran clean on `codex-cli 0.171.0-alpha.13.2` on 2026-12-01, through the binary bundled in the ChatGPT app. Local help and the captured run establish compatibility with those alpha versions, not with Codex in general. The public configuration reference does not document every option in the command. Unsupported options fail the run without a weaker fallback.
 
-The real run on 2026-11-12 returned `pong`. Its stream is in the repo at `tests/fixtures/codex-exec-captured.jsonl`, with capture metadata alongside it. Only the thread ID was replaced. It verifies the successful turn and usage format, not live tool execution or every failure path.
+The real run on 2026-11-12 returned `pong`. Its stream is in the repo at `testdata/fixtures/codex-exec-captured.jsonl`, with capture metadata alongside it. Only the thread ID was replaced. It verifies the successful turn and usage format, not live tool execution or every failure path.
 
 See the official [execution guide](https://learn.chatgpt.com/docs/non-interactive-mode), [authentication guide](https://learn.chatgpt.com/docs/auth), [instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) for their documented behavior.

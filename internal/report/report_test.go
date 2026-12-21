@@ -1,7 +1,6 @@
 package report
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,10 +10,10 @@ import (
 	"testing"
 )
 
-// Golden fixtures freeze the Python contracts (plan step 1).
-// Regenerate with testdata/golden/make_golden.py only after a
-// deliberate Python change, then review the diff. The /api/logs
-// golden test lives in internal/server since step 3.
+// Golden fixtures freeze the record contracts. Regenerate
+// with `go run scripts/make_golden.go` only after a deliberate
+// contract change, then review the diff. The /api/logs golden
+// test lives in internal/server.
 
 // decodePlain parses numbers as float64. Used for the Report
 // round trip, where a struct float legitimately spells Python's
@@ -229,33 +228,5 @@ func TestRetriesStalledPresence(t *testing.T) {
 	}
 	if _, ok := keys["stalled_ms"]; ok {
 		t.Errorf("provider round trip wrote stalled_ms: %s", back)
-	}
-}
-
-// testdata/fixtures mirrors tests/fixtures byte for byte. When a
-// Python fixture changes, this fails until the copy is refreshed.
-func TestFixturesMirrorPython(t *testing.T) {
-	pythonDir := filepath.Join("..", "..", "tests", "fixtures")
-	goDir := filepath.Join("..", "..", "testdata", "fixtures")
-	entries, err := os.ReadDir(pythonDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 11 {
-		t.Fatalf("want 11 Python fixtures, got %d", len(entries))
-	}
-	for _, e := range entries {
-		want, err := os.ReadFile(filepath.Join(pythonDir, e.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := os.ReadFile(filepath.Join(goDir, e.Name()))
-		if err != nil {
-			t.Errorf("missing Go copy of %s", e.Name())
-			continue
-		}
-		if !bytes.Equal(got, want) {
-			t.Errorf("%s differs from the Python fixture", e.Name())
-		}
 	}
 }

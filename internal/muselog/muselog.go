@@ -1,7 +1,7 @@
-// Package muselog ports lib/muse_log.py: shared Muse session
-// log parsing. Records stay as generic decoded JSON
-// (map[string]any) with recursive walking, so Muse log shape
-// changes are absorbed the same way as in Python. Map keys are
+// Package muselog parses Muse session logs. Records stay as
+// generic decoded JSON (map[string]any) with recursive walking,
+// so a log shape change gets absorbed rather than crashing a
+// read. Map keys are
 // walked in sorted order for determinism, since Go maps do not
 // keep JSON document order. List order is preserved exactly.
 package muselog
@@ -10,13 +10,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
+
+	"meta-benchmark/internal/jsonval"
 )
 
 // Record is one decoded session log line.
@@ -123,103 +127,6 @@ type Lane struct {
 	LaneCount any `json:"lane_count"`
 }
 
-// --- generic JSON helpers ---
-
-func asMap(v any) (map[string]any, bool) {
-	m, ok := v.(map[string]any)
-	return m, ok
-}
-
-func sortedKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-func numVal(v any) (float64, bool) {
-	switch n := v.(type) {
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	case float64:
-		return n, true
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	}
-	return 0, false
-}
-
-func intVal(v any) (int64, bool) {
-	switch n := v.(type) {
-	case json.Number:
-		if i, err := n.Int64(); err == nil {
-			return i, true
-		}
-		f, err := n.Float64()
-		if err == nil && f == math.Trunc(f) {
-			return int64(f), true
-		}
-		return 0, false
-	case float64:
-		if n == math.Trunc(n) {
-			return int64(n), true
-		}
-		return 0, false
-	case int:
-		return int64(n), true
-	case int64:
-		return n, true
-	}
-	return 0, false
-}
-
-func numPtr(v any) *float64 {
-	if f, ok := numVal(v); ok {
-		return &f
-	}
-	return nil
-}
-
-func intPtr(v any) *int64 {
-	if i, ok := intVal(v); ok {
-		return &i
-	}
-	return nil
-}
-
-func strPtr(v any) *string {
-	if s, ok := v.(string); ok {
-		return &s
-	}
-	return nil
-}
-
-// truthy mirrors Python truthiness for decoded JSON values.
-func truthy(v any) bool {
-	switch n := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return n
-	case string:
-		return n != ""
-	case []any:
-		return len(n) > 0
-	case map[string]any:
-		return len(n) > 0
-	default:
-		if f, ok := numVal(v); ok {
-			return f != 0
-		}
-		return true
-	}
-}
-
 // pyRound mirrors Python round() with no digits: half to even.
 func pyRound(f float64) int64 {
 	return int64(math.RoundToEven(f))
@@ -319,13 +226,11 @@ func ReadRecords(path string) []Record {
 		if len(line) == 0 {
 			continue
 		}
-		dec := json.NewDecoder(bytes.NewReader(line))
-		dec.UseNumber()
 		var v any
-		if err := dec.Decode(&v); err != nil {
+		if err := jsonval.Decode(line, &v); err != nil {
 			continue
 		}
-		if m, ok := asMap(v); ok {
+		if m, ok := jsonval.Map(v); ok {
 			out = append(out, Record(m))
 		}
 	}
@@ -336,7 +241,7 @@ func ReadRecords(path string) []Record {
 }
 
 func seqKey(r Record) float64 {
-	if f, ok := numVal(r["sequence"]); ok {
+	if f, ok := jsonval.Number(r["sequence"]); ok {
 		return f
 	}
 	return 0
@@ -353,11 +258,11 @@ func FindModelCompleted(node any) []map[string]any {
 		switch n := v.(type) {
 		case map[string]any:
 			if n["kind"] == "model_completed" {
-				if _, ok := asMap(n["usage"]); ok {
+				if _, ok := jsonval.Map(n["usage"]); ok {
 					out = append(out, n)
 				}
 			}
-			for _, k := range sortedKeys(n) {
+			for _, k := range slices.Sorted(maps.Keys(n)) {
 				walk(n[k])
 			}
 		case []any:
@@ -374,10 +279,10 @@ func FindModelCompleted(node any) []map[string]any {
 func FindValue(node any, key string) (any, bool) {
 	switch n := node.(type) {
 	case map[string]any:
-		if v, present := n[key]; present && truthy(v) {
+		if v, present := n[key]; present && jsonval.Truthy(v) {
 			return v, true
 		}
-		for _, k := range sortedKeys(n) {
+		for _, k := range slices.Sorted(maps.Keys(n)) {
 			if found, ok := FindValue(n[k], key); ok {
 				return found, true
 			}
@@ -393,14 +298,14 @@ func FindValue(node any, key string) (any, bool) {
 }
 
 func eventKind(e Record) (string, bool) {
-	payload, _ := asMap(e["payload"])
-	event, _ := asMap(payload["event"])
+	payload, _ := jsonval.Map(e["payload"])
+	event, _ := jsonval.Map(payload["event"])
 	kind, ok := event["kind"].(string)
 	return kind, ok && kind != ""
 }
 
 func recordedAt(e Record) (int64, bool) {
-	return intVal(e["recorded_at"])
+	return jsonval.Int(e["recorded_at"])
 }
 
 func payloadType(e Record) string {
@@ -422,7 +327,7 @@ func timelineRow(e Record, node map[string]any) (rawRow, bool) {
 		return rawRow{}, false
 	}
 	label := ptype
-	payload, _ := asMap(e["payload"])
+	payload, _ := jsonval.Map(e["payload"])
 	kind, hasKind := eventKind(e)
 	if !hasKind {
 		kind, hasKind = payload["kind"].(string)
@@ -432,7 +337,7 @@ func timelineRow(e Record, node map[string]any) (rawRow, bool) {
 	}
 	var wire *float64
 	if node != nil {
-		wire = numPtr(node["duration_ms"])
+		wire = jsonval.NumberPtr(node["duration_ms"])
 	}
 	return rawRow{row: TimelineRow{At: usToISO(ts), Operation: label, WireMS: wire}, ts: ts}, true
 }
@@ -501,20 +406,20 @@ func takeStr(current *string, next any) *string {
 func SessionMetadata(records []Record) Metadata {
 	var meta Metadata
 	for _, e := range records {
-		payload, _ := asMap(e["payload"])
-		record, _ := asMap(payload["record"])
+		payload, _ := jsonval.Map(e["payload"])
+		record, _ := jsonval.Map(payload["record"])
 		switch payloadType(e) {
 		case "runtime.session.metadata":
 			meta.Model = takeStr(meta.Model, record["model_id"])
 			meta.Provider = takeStr(meta.Provider, record["provider_id"])
-			build, _ := asMap(record["build"])
+			build, _ := jsonval.Map(record["build"])
 			meta.Version = takeStr(meta.Version, build["semver"])
 		case "runtime.command_intake.received":
-			command, _ := asMap(record["command"])
-			sessMeta, _ := asMap(command["session_metadata"])
+			command, _ := jsonval.Map(record["command"])
+			sessMeta, _ := jsonval.Map(command["session_metadata"])
 			meta.Model = takeStr(meta.Model, sessMeta["model_id"])
 			meta.Provider = takeStr(meta.Provider, sessMeta["provider_id"])
-			build, _ := asMap(sessMeta["build"])
+			build, _ := jsonval.Map(sessMeta["build"])
 			meta.Version = takeStr(meta.Version, build["semver"])
 		}
 	}
@@ -530,8 +435,8 @@ var (
 
 func statusMessage(e Record) string {
 	if kind, ok := eventKind(e); ok && kind == "status" {
-		payload, _ := asMap(e["payload"])
-		event, _ := asMap(payload["event"])
+		payload, _ := jsonval.Map(e["payload"])
+		event, _ := jsonval.Map(payload["event"])
 		msg, _ := event["message"].(string)
 		return msg
 	}
@@ -593,16 +498,16 @@ func CallsFromRecords(records []Record) []Call {
 		}
 		stalled := stalledMS(info)
 		for index, node := range nodes {
-			usage, _ := asMap(node["usage"])
+			usage, _ := jsonval.Map(node["usage"])
 			call := Call{
-				DurationMS:      numPtr(node["duration_ms"]),
-				InputTokens:     intPtr(usage["input_tokens"]),
-				OutputTokens:    intPtr(usage["output_tokens"]),
-				CachedTokens:    intPtr(usage["cached_tokens"]),
-				ReasoningTokens: intPtr(usage["reasoning_tokens"]),
+				DurationMS:      jsonval.NumberPtr(node["duration_ms"]),
+				InputTokens:     jsonval.IntPtr(usage["input_tokens"]),
+				OutputTokens:    jsonval.IntPtr(usage["output_tokens"]),
+				CachedTokens:    jsonval.IntPtr(usage["cached_tokens"]),
+				ReasoningTokens: jsonval.IntPtr(usage["reasoning_tokens"]),
 			}
 			if model, found := FindValue(map[string]any(e), "model_id"); found {
-				call.Model = strPtr(model)
+				call.Model = jsonval.StringPtr(model)
 			}
 			if index == 0 {
 				call.Retries = info.retries
@@ -657,7 +562,7 @@ func pairedIntervals(records []Record, startedType, terminalType, idKey string) 
 		case json.Number:
 			return "n:" + n.String()
 		default:
-			if f, ok := numVal(v); ok {
+			if f, ok := jsonval.Number(v); ok {
 				return "n:" + strconv.FormatFloat(f, 'g', -1, 64)
 			}
 			return "x:"
@@ -668,8 +573,8 @@ func pairedIntervals(records []Record, startedType, terminalType, idKey string) 
 		if ptype != startedType && ptype != terminalType {
 			continue
 		}
-		payload, _ := asMap(e["payload"])
-		record, _ := asMap(payload["record"])
+		payload, _ := jsonval.Map(e["payload"])
+		record, _ := jsonval.Map(payload["record"])
 		ts, ok := recordedAt(e)
 		if !ok {
 			continue
@@ -679,7 +584,7 @@ func pairedIntervals(records []Record, startedType, terminalType, idKey string) 
 			if _, seen := open[key]; !seen {
 				order = append(order, key)
 			}
-			open[key] = openEntry{ts: ts, name: strPtr(record["tool_name"])}
+			open[key] = openEntry{ts: ts, name: jsonval.StringPtr(record["tool_name"])}
 		} else if entry, seen := open[key]; seen {
 			delete(open, key)
 			intervals = append(intervals, interval{start: entry.ts, end: ts, name: entry.name})
@@ -778,7 +683,7 @@ func TimeSplit(records []Record, wallMS, modelMS *float64) Split {
 		for _, record := range records {
 			done, hasDone := recordedAt(record)
 			for _, node := range FindModelCompleted(map[string]any(record)) {
-				duration, hasDur := numVal(node["duration_ms"])
+				duration, hasDur := jsonval.Number(node["duration_ms"])
 				if hasDone && hasDur {
 					modelIV = append(modelIV, interval{
 						start: done - pyRound(duration*1000), end: done})
@@ -910,13 +815,13 @@ func isActivity(e Record) bool {
 }
 
 func promptOf(accepted Record) string {
-	payload, _ := asMap(accepted["payload"])
+	payload, _ := jsonval.Map(accepted["payload"])
 	messages, _ := payload["model_messages"].([]any)
 	for _, item := range messages {
-		msg, _ := asMap(item)
+		msg, _ := jsonval.Map(item)
 		content, _ := msg["content"].([]any)
 		for _, blockItem := range content {
-			block, ok := asMap(blockItem)
+			block, ok := jsonval.Map(blockItem)
 			if !ok {
 				continue
 			}
@@ -942,8 +847,8 @@ func TurnOutcome(records []Record) string {
 		if kind, _ := eventKind(record); kind != "terminal" {
 			continue
 		}
-		payload, _ := asMap(record["payload"])
-		event, _ := asMap(payload["event"])
+		payload, _ := jsonval.Map(record["payload"])
+		event, _ := jsonval.Map(payload["event"])
 		terminal, _ := event["terminal"].(string)
 		if status, ok := outcomes[terminal]; ok {
 			return status
@@ -1031,7 +936,7 @@ func SplitTurns(records []Record) []Turn {
 		for _, e := range seg {
 			doneUS, hasDone := recordedAt(e)
 			for _, node := range FindModelCompleted(map[string]any(e)) {
-				dur, hasDur := numVal(node["duration_ms"])
+				dur, hasDur := jsonval.Number(node["duration_ms"])
 				if hasDone && hasDur && float64(doneUS)-dur*1000 < float64(startUS) {
 					early++
 				}
@@ -1074,7 +979,7 @@ func LiveCallsFromRecords(records []Record) ([]Call, []TimelineRow) {
 // --- input traces ---
 
 func laneValue(node any) any {
-	m, _ := asMap(node)
+	m, _ := jsonval.Map(node)
 	return m["value"]
 }
 
@@ -1086,13 +991,13 @@ func InputTraces(records []Record) []Trace {
 		if kind, _ := eventKind(e); kind != "model_input_trace_recorded" {
 			continue
 		}
-		payload, _ := asMap(e["payload"])
-		event, _ := asMap(payload["event"])
-		bounded, _ := asMap(event["bounded"])
+		payload, _ := jsonval.Map(e["payload"])
+		event, _ := jsonval.Map(payload["event"])
+		bounded, _ := jsonval.Map(event["bounded"])
 		aggregates, _ := bounded["aggregates"].([]any)
 		lanes := make([]Lane, 0, len(aggregates))
 		for _, item := range aggregates {
-			a, _ := asMap(item)
+			a, _ := jsonval.Map(item)
 			lanes = append(lanes, Lane{
 				Lane: laneValue(a["logical_lane"]), Source: laneValue(a["source"]),
 				Wire:  laneValue(a["provider_wire_destination"]),

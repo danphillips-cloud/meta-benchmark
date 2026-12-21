@@ -476,8 +476,7 @@ export function fastestOf(rows) {
 }
 
 // The only Meta models the benchmark UI lists. Order matches
-// the model picker, the Go runner's metaModels and run-muse
-// META_MODELS.
+// the model picker and the runner's metaModels.
 export const META_MODELS = ["muse-wonder-1.0", "muse-wonder-full-1.0",
   "muse-spark-1.3", "muse-spark-1.2"];
 

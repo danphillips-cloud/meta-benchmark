@@ -1,14 +1,13 @@
 package server
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 
 	"meta-benchmark/internal/indexlock"
+	"meta-benchmark/internal/jsonval"
 )
 
 var runIDPattern = regexp.MustCompile(`^[0-9A-Za-z-]+$`)
@@ -73,10 +72,8 @@ func (s *Server) DeleteRun(runID string) (bool, string) {
 		hasIndex := readErr == nil
 		if hasIndex {
 			for _, line := range splitLines(data) {
-				dec := json.NewDecoder(bytes.NewReader([]byte(line)))
-				dec.UseNumber()
 				var entry map[string]any
-				if err := dec.Decode(&entry); err != nil {
+				if err := jsonval.Decode([]byte(line), &entry); err != nil {
 					kept = append(kept, line)
 					continue
 				}

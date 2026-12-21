@@ -6,6 +6,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -192,30 +194,67 @@ func deadPID(t *testing.T, path string) {
 	t.Errorf("leftover process %d is still alive", pid)
 }
 
+// TestLeftoverHelper isn't a test. The safety tests below re-run
+// this binary with LEFTOVER_MODE set, so staging a stubborn
+// child process needs no interpreter on PATH.
+func TestLeftoverHelper(t *testing.T) {
+	mode := os.Getenv("LEFTOVER_MODE")
+	if mode == "" {
+		return
+	}
+	if strings.HasPrefix(mode, "child-") {
+		if mode == "child-detached" {
+			_, _ = syscall.Setsid()
+		} else {
+			signal.Ignore(syscall.SIGTERM)
+		}
+		_ = os.WriteFile(os.Getenv("LEFTOVER_PID"),
+			[]byte(strconv.Itoa(os.Getpid())), 0o644)
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	}
+	childMode := "child-stubborn"
+	if mode == "detached" {
+		childMode = "child-detached"
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLeftoverHelper$")
+	cmd.Env = append(os.Environ(), "LEFTOVER_MODE="+childMode)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		os.Exit(1)
+	}
+	// Wait for the child's pidfile, or a clean leader could exit
+	// before the child has even started ignoring signals.
+	for i := 0; i < 500; i++ {
+		if _, err := os.Stat(os.Getenv("LEFTOVER_PID")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if mode == "clean" {
+		fmt.Println("hi")
+		os.Exit(0)
+	}
+	time.Sleep(30 * time.Second)
+	os.Exit(0)
+}
+
+func leftoverEnv(mode, pidPath string) []string {
+	return append(os.Environ(), "LEFTOVER_MODE="+mode, "LEFTOVER_PID="+pidPath)
+}
+
 func TestRunProcessKillsLeftoverGroup(t *testing.T) {
-	for name, script := range map[string]string{
-		// Clean leader exit with a TERM-ignoring child holding stdout.
-		"clean": "import os,signal,sys,time\npid=os.fork()\n" +
-			"if pid==0:\n signal.signal(signal.SIGTERM,signal.SIG_IGN)\n open(sys.argv[1],'w').write(str(os.getpid()))\n time.sleep(30)\n" +
-			"print('hi',flush=True)\n",
-		"timeout": "import os,signal,sys,time\npid=os.fork()\n" +
-			"if pid==0:\n signal.signal(signal.SIGTERM,signal.SIG_IGN)\n open(sys.argv[1],'w').write(str(os.getpid()))\n time.sleep(30)\n" +
-			"time.sleep(30)\n",
-	} {
+	// A TERM-ignoring child holds stdout, whether the leader
+	// exits cleanly or the run times out around both of them.
+	for name, timeout := range map[string]int{"clean": 10, "timeout": 1} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			prog := filepath.Join(dir, "child.py")
 			pidPath := filepath.Join(dir, "pid")
-			if err := os.WriteFile(prog, []byte(script), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			timeout := 10
-			if name == "timeout" {
-				timeout = 1
-			}
 			start := time.Now()
 			result, err := RunProcess(context.Background(),
-				[]string{"python3", prog, pidPath}, dir, os.Environ(),
+				[]string{os.Args[0], "-test.run=^TestLeftoverHelper$"},
+				dir, leftoverEnv(name, pidPath),
 				filepath.Join(dir, "events.jsonl"), timeout, nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -233,17 +272,12 @@ func TestRunProcessKillsLeftoverGroup(t *testing.T) {
 
 func TestRunProcessDetachedDescendantCannotDefeatTimeout(t *testing.T) {
 	dir := t.TempDir()
-	prog := filepath.Join(dir, "child.py")
-	script := "import os,sys,time\npid=os.fork()\n" +
-		"if pid==0:\n os.setsid()\n open(sys.argv[1],'w').write(str(os.getpid()))\n time.sleep(6)\n os._exit(0)\n" +
-		"time.sleep(30)\n"
-	if err := os.WriteFile(prog, []byte(script), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	pidPath := filepath.Join(dir, "pid")
 	start := time.Now()
-	result, err := RunProcess(context.Background(), []string{"python3", prog, pidPath},
-		dir, os.Environ(), filepath.Join(dir, "events.jsonl"), 1, nil, nil, nil)
+	result, err := RunProcess(context.Background(),
+		[]string{os.Args[0], "-test.run=^TestLeftoverHelper$"},
+		dir, leftoverEnv("detached", pidPath),
+		filepath.Join(dir, "events.jsonl"), 1, nil, nil, nil)
 	elapsed := time.Since(start)
 	if data, e := os.ReadFile(pidPath); e == nil {
 		if pid, e := strconv.Atoi(strings.TrimSpace(string(data))); e == nil {

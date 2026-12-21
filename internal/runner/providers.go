@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"meta-benchmark/internal/jsonval"
 	"meta-benchmark/internal/report"
 	"meta-benchmark/internal/streams"
 )
@@ -24,7 +25,7 @@ import (
 // provider binary.
 var (
 	lookPath = exec.LookPath
-	isWSLNow = func() bool { return IsWSL(os.Getenv, readOSRelease()) }
+	isWSLNow = RunningInWSL
 )
 
 // EndpointFor picks the direct API endpoint and key by model.
@@ -65,25 +66,6 @@ func envWith(env []string, key, value string) []string {
 		}
 	}
 	return append(out, prefix+value)
-}
-
-func intPtrFromAny(v any) *int64 {
-	switch n := v.(type) {
-	case json.Number:
-		if i, err := n.Int64(); err == nil {
-			return &i
-		}
-		if f, err := n.Float64(); err == nil && f == float64(int64(f)) {
-			i := int64(f)
-			return &i
-		}
-	case float64:
-		i := int64(n)
-		if float64(i) == n {
-			return &i
-		}
-	}
-	return nil
 }
 
 // AnthropicMaxTokens parses ANTHROPIC_MAX_TOKENS. Callers check
@@ -174,9 +156,7 @@ func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeco
 			}
 			errorText = &msg
 		} else {
-			dec := json.NewDecoder(bytes.NewReader(raw))
-			dec.UseNumber()
-			if err := dec.Decode(&data); err != nil || data == nil {
+			if err := jsonval.Decode(raw, &data); err != nil || data == nil {
 				data = map[string]any{}
 				exitCode = 1
 				msg := "response was not valid JSON"
@@ -216,12 +196,12 @@ func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeco
 		_, hasCreation := usage["cache_creation_input_tokens"]
 		calls = []report.Call{{
 			Model: &callModel, DurationMS: &wall, InputTokens: inputWithCache,
-			FreshInputTokens:     intPtrFromAny(usage["input_tokens"]),
-			CacheCreationTokens:  intPtrFromAny(usage["cache_creation_input_tokens"]),
+			FreshInputTokens:     jsonval.IntPtr(usage["input_tokens"]),
+			CacheCreationTokens:  jsonval.IntPtr(usage["cache_creation_input_tokens"]),
 			CacheCreationPresent: hasCreation,
-			OutputTokens:         intPtrFromAny(usage["output_tokens"]),
-			CachedTokens:         intPtrFromAny(usage["cache_read_input_tokens"]),
-			StopReason:           strPtrValue(data["stop_reason"]),
+			OutputTokens:         jsonval.IntPtr(usage["output_tokens"]),
+			CachedTokens:         jsonval.IntPtr(usage["cache_read_input_tokens"]),
+			StopReason:           jsonval.StringPtr(data["stop_reason"]),
 		}}
 		at := isoTime(time.Now())
 		timeline = []report.TimelineRow{{At: &at, Operation: "model_completed", WireMS: &wall}}
@@ -242,20 +222,13 @@ func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeco
 	return Result{
 		WallMS: wallMS, ExitCode: exitCode, Reply: reply,
 		Calls: calls, Timeline: timeline, Command: &command,
-		UsageModel: strPtrValue(data["model"]), ErrorOverride: errorText,
+		UsageModel: jsonval.StringPtr(data["model"]), ErrorOverride: errorText,
 		Totals: &Totals{
-			Input: inputWithCache, CacheCreation: intPtrFromAny(usage["cache_creation_input_tokens"]),
+			Input: inputWithCache, CacheCreation: jsonval.IntPtr(usage["cache_creation_input_tokens"]),
 			HasCacheCreation: hasCreation,
-			Output:           intPtrFromAny(usage["output_tokens"]),
-			Cached:           intPtrFromAny(usage["cache_read_input_tokens"])},
+			Output:           jsonval.IntPtr(usage["output_tokens"]),
+			Cached:           jsonval.IntPtr(usage["cache_read_input_tokens"])},
 	}
-}
-
-func strPtrValue(v any) *string {
-	if s, ok := v.(string); ok {
-		return &s
-	}
-	return nil
 }
 
 // --- Claude Code ---
@@ -309,10 +282,8 @@ func claudeLiveWatch(sink *lineSink, seen *claudeSeen, label string, out io.Writ
 	for seen.index < len(lines) {
 		stamped := lines[seen.index]
 		seen.index++
-		dec := json.NewDecoder(bytes.NewReader([]byte(stamped.Line)))
-		dec.UseNumber()
 		var event map[string]any
-		if err := dec.Decode(&event); err != nil {
+		if err := jsonval.Decode([]byte(stamped.Line), &event); err != nil {
 			continue
 		}
 		arrival := stamped.ArrivalMS

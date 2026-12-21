@@ -1,9 +1,9 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"meta-benchmark/internal/jsonval"
 	"meta-benchmark/internal/muselog"
 	"meta-benchmark/internal/streams"
 )
@@ -27,22 +28,7 @@ func getStr(m runMap, key string) string {
 	return ""
 }
 
-func num(v any) (float64, bool) {
-	switch n := v.(type) {
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	case float64:
-		return n, true
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	}
-	return 0, false
-}
-
-func getNum(m runMap, key string) (float64, bool) { return num(m[key]) }
+func getNum(m runMap, key string) (float64, bool) { return jsonval.Number(m[key]) }
 
 func getCalls(m runMap) []runMap {
 	raw, ok := m["calls"].([]any)
@@ -56,14 +42,6 @@ func getCalls(m runMap) []runMap {
 		}
 	}
 	return calls
-}
-
-func clone(m runMap) runMap {
-	out := make(runMap, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
 }
 
 // Reads use the same id shape delete accepts, so an index
@@ -220,10 +198,8 @@ func (s *Server) loadRuns() []runMap {
 			// line is skipped. Same outcome, cheaper check.
 			continue
 		}
-		dec := json.NewDecoder(bytes.NewReader([]byte(line)))
-		dec.UseNumber()
 		var m map[string]any
-		if err := dec.Decode(&m); err != nil {
+		if err := jsonval.Decode([]byte(line), &m); err != nil {
 			continue
 		}
 		runs = append(runs, m)
@@ -247,12 +223,12 @@ func (s *Server) loadRuns() []runMap {
 		report := joinRunFile(s.dataDir, getStr(r, "run_id"), "report.json")
 		_, reportErr := os.Stat(report)
 		if getStr(r, "status") == "running" && reportErr != nil && isStaleRunning(r) {
-			r = clone(r)
+			r = maps.Clone(r)
 			r["status"] = "interrupted"
 		}
 		if p := getStr(r, "provider"); p == "muse-retro" || p == "muse-watch" {
 			if recorded, isBool := r["outcome_recorded"].(bool); !isBool || !recorded {
-				r = clone(r)
+				r = maps.Clone(r)
 				r["status"] = "unknown"
 			}
 		}
@@ -264,7 +240,7 @@ func (s *Server) loadRuns() []runMap {
 		if getStr(r, "status") == "running" && getStr(r, "session_id") != "" &&
 			getStr(r, "provider") != "codex" {
 			if live, _ := s.liveCalls(getStr(r, "session_id"), r); len(live) > 0 {
-				r = clone(r)
+				r = maps.Clone(r)
 				maps := make([]runMap, 0, len(live))
 				for _, c := range live {
 					maps = append(maps, museCallToMap(c))
@@ -273,7 +249,7 @@ func (s *Server) loadRuns() []runMap {
 			}
 		} else if getStr(r, "status") == "running" && getStr(r, "provider") == "claude-code" {
 			if live, has := s.claudeLive(r); has && len(live.Calls) > 0 {
-				r = clone(r)
+				r = maps.Clone(r)
 				maps := make([]runMap, 0, len(live.Calls))
 				for _, c := range live.Calls {
 					maps = append(maps, streamCallToMap(c))
@@ -294,7 +270,7 @@ func modelOverlaps(r runMap) bool {
 	if b, ok := r["calls_started_before_turn"].(bool); ok && b {
 		return true
 	}
-	if n, ok := num(r["calls_started_before_turn"]); ok && n != 0 {
+	if n, ok := jsonval.Number(r["calls_started_before_turn"]); ok && n != 0 {
 		return true
 	}
 	if p := getStr(r, "provider"); p != "muse-retro" && p != "muse-watch" {
@@ -369,7 +345,7 @@ func runTokens(r runMap, key string) any {
 		} else {
 			v = c[key]
 		}
-		f, ok := num(v)
+		f, ok := jsonval.Number(v)
 		if !ok {
 			return nil
 		}
@@ -397,7 +373,7 @@ func sessionRow(r runMap) map[string]any {
 	var overhead any
 	if hasModel {
 		if wall, ok := getNum(r, "wall_ms"); ok {
-			if mv, ok := num(modelMS); ok {
+			if mv, ok := jsonval.Number(modelMS); ok {
 				diff := wall - mv
 				if diff < 0 {
 					diff = 0
@@ -466,20 +442,13 @@ func (s *Server) runSplit(run runMap, records []muselog.Record, hasRecords bool)
 			return empty()
 		}
 	}
-	wallPtr := numPtrAny(run["wall_ms"])
-	modelPtr := numPtrAny(modelMS)
+	wallPtr := jsonval.NumberPtr(run["wall_ms"])
+	modelPtr := jsonval.NumberPtr(modelMS)
 	split := muselog.TimeSplit(records, wallPtr, modelPtr)
 	return map[string]any{
 		"model_ms": f64OrNil(split.ModelMS), "tool_ms": f64OrNil(split.ToolMS),
 		"approval_ms": f64OrNil(split.ApprovalMS), "muse_ms": f64OrNil(split.MuseMS),
 	}
-}
-
-func numPtrAny(v any) *float64 {
-	if f, ok := num(v); ok {
-		return &f
-	}
-	return nil
 }
 
 // --- /api/logs ---
@@ -509,7 +478,7 @@ func pickSelected(runs []runMap, runID string) runMap {
 }
 
 func withCalls(run runMap, calls []runMap) runMap {
-	out := clone(run)
+	out := maps.Clone(run)
 	out["calls"] = callsToAny(calls)
 	return out
 }
@@ -617,7 +586,7 @@ func (s *Server) ReadLogs(runID string) map[string]any {
 
 	errs := []any{}
 	exitV := selected["exit_code"]
-	exitF, exitIsNum := num(exitV)
+	exitF, exitIsNum := jsonval.Number(exitV)
 	if selected["error"] != nil || (exitV != nil && !(exitIsNum && exitF == 0)) {
 		errType := selected["error"]
 		if errType == nil {
@@ -642,10 +611,8 @@ func (s *Server) ReadLogs(runID string) map[string]any {
 	var stored []runMap
 	if reportFile := joinRunFile(s.dataDir, getStr(selected, "run_id"), "report.json"); reportFile != "" {
 		if data, err := os.ReadFile(reportFile); err == nil {
-			dec := json.NewDecoder(bytes.NewReader(data))
-			dec.UseNumber()
 			var full map[string]any
-			if err := dec.Decode(&full); err == nil {
+			if err := jsonval.Decode(data, &full); err == nil {
 				if tl, ok := full["timeline"].([]any); ok {
 					for _, item := range tl {
 						if tm, ok := item.(map[string]any); ok {
@@ -688,7 +655,7 @@ func (s *Server) ReadLogs(runID string) map[string]any {
 		}
 	}
 	wall := selected["wall_ms"]
-	if wf, ok := num(wall); !ok || wf == 0 {
+	if wf, ok := jsonval.Number(wall); !ok || wf == 0 {
 		if wall == nil || (ok && wf == 0) {
 			wall = elapsed
 		}
@@ -715,7 +682,7 @@ func (s *Server) ReadLogs(runID string) map[string]any {
 		intervals = muselog.ToolIntervals(selectedRecords)
 	}
 
-	splitRun := clone(selected)
+	splitRun := maps.Clone(selected)
 	splitRun["wall_ms"] = wall
 
 	return map[string]any{

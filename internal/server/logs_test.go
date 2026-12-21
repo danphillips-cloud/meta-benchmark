@@ -9,11 +9,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"meta-benchmark/internal/jsonval"
 )
 
 // These cases mirror ReadLogsTest, StaleRunningTest,
 // LogParsingFixTest and VisibilityTest server cases in
-// tests/test_tool.py. The Python tests are the spec.
 
 func fixtureBytes(t *testing.T, name string) []byte {
 	t.Helper()
@@ -74,7 +75,7 @@ func TestGoldenAPILogs(t *testing.T) {
 	if !reflect.DeepEqual(gotV, wantV) {
 		gotPretty, _ := json.MarshalIndent(gotV, "", "  ")
 		wantPretty, _ := json.MarshalIndent(wantV, "", "  ")
-		t.Fatalf("/api/logs differs from the Python golden\nGo:\n%s\nPython golden:\n%s", gotPretty, wantPretty)
+		t.Fatalf("/api/logs differs from the golden\nGo:\n%s\nGolden:\n%s", gotPretty, wantPretty)
 	}
 }
 
@@ -199,7 +200,7 @@ func TestLiveRetryFieldsAndRetryingState(t *testing.T) {
 	if older["retries"] != 1 {
 		t.Errorf("retries = %v", older["retries"])
 	}
-	if stalled, ok := num(older["stalled_ms"]); !ok || stalled != 5000 {
+	if stalled, ok := jsonval.Number(older["stalled_ms"]); !ok || stalled != 5000 {
 		t.Errorf("stalled = %v", older["stalled_ms"])
 	}
 	// The running run shows its landed calls before it finishes.

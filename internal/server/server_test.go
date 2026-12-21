@@ -13,10 +13,6 @@ import (
 	"testing/fstest"
 )
 
-// These cases mirror the server tests in tests/test_tool.py
-// (HostCheckTest, StaticFilesTest, PortHeldTest, DeleteRunTest).
-// The Python tests are the spec.
-
 func testWebFS() fstest.MapFS {
 	return fstest.MapFS{
 		"index.html": {Data: []byte("<html>shell</html>")},

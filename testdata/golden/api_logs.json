@@ -31,7 +31,7 @@
       "wire_ms": 400
     }
   ],
-  "file": "7 run(s), showing 20260101-000001-c0ffee \u00b7 2 call(s)",
+  "file": "7 run(s), showing 20260101-000001-c0ffee · 2 call(s)",
   "harness_version": "fixture-harness-1",
   "intervals": {
     "intervals": [],
@@ -370,7 +370,7 @@
       "wire_ms": null
     }
   ],
-  "version": 81,
+  "version": 82,
   "wall_ms": 5000,
   "xray": []
 }

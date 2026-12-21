@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// Mirrors CodexTest in tests/test_tool.py.
-
 func codexEvents(t *testing.T, extra ...map[string]any) []Stamped {
 	t.Helper()
 	events := []map[string]any{
