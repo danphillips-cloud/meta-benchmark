@@ -758,7 +758,7 @@ func (r *Runner) applyCost(rep *report.Report, result Result, provider string, u
 	}
 	reported := rep.CostUSD
 	paid := isPaid(provider)
-	_, modelListed := pricing.ListPrices[strVal(rep.Model)]
+	modelListed := pricing.Listed(strVal(rep.Model))
 	listOK := paid && modelListed
 	_, hasOwn := PricingFor(strVal(rep.Model), rates)
 	preferOwn := reported != nil && strings.HasPrefix(strVal(rep.Model), "muse-") && hasOwn
@@ -792,16 +792,14 @@ func (r *Runner) applyCost(rep *report.Report, result Result, provider string, u
 	}
 	if listOK {
 		totalsArg := result.Totals.pricingTokens()
+		// Calls go along even when totals exist, because a
+		// long-context tier belongs to one request and totals
+		// can't say which calls crossed it.
 		var callTokens []pricing.Tokens
-		if totalsArg == nil {
-			for _, c := range result.Calls {
-				callTokens = append(callTokens, pricing.Tokens{
-					Input: c.InputTokens, Cached: c.CachedTokens, Output: c.OutputTokens})
-			}
+		for _, c := range result.Calls {
+			callTokens = append(callTokens, pricing.Tokens{
+				Input: c.InputTokens, Cached: c.CachedTokens, Output: c.OutputTokens})
 		}
-		// Python passes the totals dict even when falsy values
-		// are present. An empty dict would fall through to
-		// calls there. Recorded totals always carry keys here.
 		listed, used := pricing.ListCost(strVal(rep.Model), totalsArg, callTokens)
 		if listed != nil && used != nil {
 			rep.CostUSD = listed
@@ -810,7 +808,7 @@ func (r *Runner) applyCost(rep *report.Report, result Result, provider string, u
 			rep.Pricing = &report.Pricing{
 				InputPerMTok: used.InputPerMTok, CachedPerMTok: used.CachedPerMTok,
 				OutputPerMTok: used.OutputPerMTok, Model: used.Model,
-				Source: used.Source, Fetched: used.Fetched}
+				Source: used.Source, Fetched: used.Fetched, LongContext: used.LongContext}
 			return
 		}
 	}

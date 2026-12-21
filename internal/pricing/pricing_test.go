@@ -35,7 +35,7 @@ func TestListCostTotalsSplitFreshAndCached(t *testing.T) {
 	cost, used := ListCost("muse-wonder-1.0",
 		&Tokens{Input: i64(1000000), Cached: i64(300000), Output: i64(100000)}, nil)
 	almost(t, cost, 2.8+0.06+2.0)
-	if used == nil || used.Source != ListSource || used.Fetched != "2026-10-31" || used.CachedPerMTok != 0.20 {
+	if used == nil || used.Source != ListSource || used.Fetched != "2026-12-21" || used.CachedPerMTok != 0.20 {
 		t.Fatalf("used = %+v", used)
 	}
 }
@@ -165,4 +165,56 @@ func TestAllowanceDeltaAndResetGuard(t *testing.T) {
 	if d := AllowanceDelta(start, nil); d.Window != nil || d.Weekly != nil {
 		t.Fatal("missing end must give an empty delta")
 	}
+}
+
+func TestListCostSparkAndEmber(t *testing.T) {
+	// Spark shares one price across 1.1 to 1.3, standard mode.
+	for _, model := range []string{"muse-spark-1.3", "muse-spark-1.2", "muse-spark-1.1"} {
+		cost, used := ListCost(model,
+			&Tokens{Input: i64(1000000), Cached: i64(200000), Output: i64(100000)}, nil)
+		almost(t, cost, 0.8*1.25+0.2*0.15+0.1*4.25)
+		if used == nil || used.LongContext != nil {
+			t.Fatalf("%s used = %+v", model, used)
+		}
+	}
+	cost, _ := ListCost("muse-ember-1.1",
+		&Tokens{Input: i64(1000000), Cached: i64(500000), Output: i64(1000000)}, nil)
+	almost(t, cost, 0.5*0.07+0.5*0.002+0.35)
+	for _, model := range []string{"muse-spark-1.3-contributor", "muse-wonder-full-1.0", "claude-sonnet-5-5"} {
+		if Listed(model) {
+			t.Errorf("%s must not carry a Meta list price", model)
+		}
+	}
+}
+
+func TestListCostEmber10TiersPerRequest(t *testing.T) {
+	// Exactly 200K stays in the lower tier. One token more bills
+	// the whole request at long-context rates, cached included.
+	at := []Tokens{{Input: i64(150000), Cached: i64(50000), Output: i64(10000)}}
+	cost, used := ListCost("muse-ember-1.0", nil, at)
+	almost(t, cost, (150000*0.10+50000*0.004+10000*0.50)/1e6)
+	if used.LongContext != nil {
+		t.Error("a run that didn't cross must not claim the tier")
+	}
+	over := []Tokens{{Input: i64(150001), Cached: i64(50000), Output: i64(10000)}}
+	cost, used = ListCost("muse-ember-1.0", nil, over)
+	almost(t, cost, (150001*0.30+50000*0.012+10000*1.50)/1e6)
+	if used.LongContext == nil || used.LongContext.OverInputTokens != 200000 {
+		t.Fatalf("used = %+v", used.LongContext)
+	}
+	// Mixed calls price each request at its own tier.
+	cost, _ = ListCost("muse-ember-1.0", nil, append(at, over...))
+	almost(t, cost, (150000*0.10+50000*0.004+10000*0.50+150001*0.30+50000*0.012+10000*1.50)/1e6)
+	// Aggregate totals can't say which calls crossed, and totals
+	// don't rescue missing per-call counts.
+	totals := &Tokens{Input: i64(400000), Cached: i64(100000), Output: i64(20000)}
+	if cost, _ := ListCost("muse-ember-1.0", totals, nil); cost != nil {
+		t.Error("tiered totals alone must give nil")
+	}
+	partial := []Tokens{{Input: i64(1), Output: i64(1)}}
+	if cost, _ := ListCost("muse-ember-1.0", totals, partial); cost != nil {
+		t.Error("partial tiered calls must give nil")
+	}
+	cost, _ = ListCost("muse-ember-1.0", totals, at)
+	almost(t, cost, (150000*0.10+50000*0.004+10000*0.50)/1e6)
 }

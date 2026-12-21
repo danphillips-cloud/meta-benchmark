@@ -9,6 +9,10 @@ on:
 
 permissions:
   contents: write
+  # Signing the provenance attestation needs an OIDC token, and
+  # storing it needs attestations write. Nothing else here does.
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -29,3 +33,10 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Checksums prove an archive arrived intact. They travel
+      # with the release, so they can't prove the release itself
+      # came from this workflow at this commit. The attestation
+      # can, and anyone can check it with gh attestation verify.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
