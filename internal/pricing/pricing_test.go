@@ -40,13 +40,15 @@ func TestListCostTotalsSplitFreshAndCached(t *testing.T) {
 	}
 }
 
-func TestListCostCallsAreAdditive(t *testing.T) {
+func TestListCostCallsSubtractCached(t *testing.T) {
+	// Input includes cached, so the fresh part is input minus
+	// cached: 400k at $4 plus 100k at $0.20, then out 50k at $20.
 	calls := []Tokens{
 		{Input: i64(500000), Cached: i64(100000), Output: i64(50000)},
 		{Input: i64(500000), Cached: i64(0), Output: i64(50000)},
 	}
 	cost, _ := ListCost("muse-wonder-1.0", nil, calls)
-	almost(t, cost, 4.0+0.02+2.0)
+	almost(t, cost, 2.62+3.0)
 }
 
 func TestListCostMissingCountIsNone(t *testing.T) {
@@ -190,13 +192,15 @@ func TestListCostSparkAndEmber(t *testing.T) {
 func TestListCostEmber10TiersPerRequest(t *testing.T) {
 	// Exactly 200K stays in the lower tier. One token more bills
 	// the whole request at long-context rates, cached included.
-	at := []Tokens{{Input: i64(150000), Cached: i64(50000), Output: i64(10000)}}
+	// Input already includes cached, so the 50k cached leaves
+	// 150k fresh in each request below.
+	at := []Tokens{{Input: i64(200000), Cached: i64(50000), Output: i64(10000)}}
 	cost, used := ListCost("muse-ember-1.0", nil, at)
 	almost(t, cost, (150000*0.10+50000*0.004+10000*0.50)/1e6)
 	if used.LongContext != nil {
 		t.Error("a run that didn't cross must not claim the tier")
 	}
-	over := []Tokens{{Input: i64(150001), Cached: i64(50000), Output: i64(10000)}}
+	over := []Tokens{{Input: i64(200001), Cached: i64(50000), Output: i64(10000)}}
 	cost, used = ListCost("muse-ember-1.0", nil, over)
 	almost(t, cost, (150001*0.30+50000*0.012+10000*1.50)/1e6)
 	if used.LongContext == nil || used.LongContext.OverInputTokens != 200000 {

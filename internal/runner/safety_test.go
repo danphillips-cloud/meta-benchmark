@@ -163,7 +163,7 @@ func TestWatchAndRetroWriteErrorsSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.DataDir = blocker
-	if err := r.RunRetro(); err == nil {
+	if _, err := r.RunRetro(context.Background()); err == nil {
 		t.Error("retro must return its write error")
 	}
 	if strings.Contains(r.Out.(*strings.Builder).String(), "Retro done") {

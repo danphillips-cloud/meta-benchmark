@@ -1,11 +1,17 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestVersionString(t *testing.T) {
@@ -234,5 +240,346 @@ func TestRunDefaultSuiteFromEmptyFolder(t *testing.T) {
 	if code, out := captureRun(t, []string{"--suite", "--dry-run"}); code != 2 ||
 		!strings.Contains(out, "not valid JSON") {
 		t.Errorf("broken local suite: code=%d out=%q", code, out)
+	}
+}
+
+func TestStopSignalsCatchesTermAndHup(t *testing.T) {
+	set := map[os.Signal]bool{}
+	for _, s := range stopSignals() {
+		set[s] = true
+	}
+	for _, want := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		if !set[want] {
+			t.Errorf("stopSignals missing %v: %v", want, stopSignals())
+		}
+	}
+}
+
+func TestStopSignalsSkipsIgnoredHup(t *testing.T) {
+	ignored := func(s os.Signal) bool { return s == syscall.SIGHUP }
+	for _, s := range stopSignalsWith(ignored) {
+		if s == syscall.SIGHUP {
+			t.Fatal("an ignored SIGHUP must be left alone, so nohup still works")
+		}
+	}
+	if got := stopSignalsWith(func(os.Signal) bool { return false }); len(got) != 3 {
+		t.Fatalf("nothing ignored must catch three signals, got %v", got)
+	}
+}
+
+func TestExitForSignalFollowsShellConvention(t *testing.T) {
+	for sig, want := range map[os.Signal]int{
+		os.Interrupt: 130, syscall.SIGTERM: 143, syscall.SIGHUP: 129,
+	} {
+		if got := exitForSignal(sig); got != want {
+			t.Errorf("exitForSignal(%v) = %d, want %d", sig, got, want)
+		}
+	}
+}
+
+func TestRunContextRecordsSignal(t *testing.T) {
+	sigCh := make(chan os.Signal, 2)
+	ctx, cancel, stop := runContext(sigCh)
+	defer cancel()
+	sigCh <- syscall.SIGTERM
+	<-ctx.Done()
+	if !stop.sawNonInterrupt() || stop.exitCode() != 143 {
+		t.Errorf("stop = signal %v code %d", stop.signal(), stop.exitCode())
+	}
+	_, cancelLater, quiet := runContext(make(chan os.Signal, 2))
+	defer cancelLater()
+	if quiet.exitCode() != 130 || quiet.sawNonInterrupt() {
+		t.Errorf("no signal must stay 130 without a non-interrupt: %d", quiet.exitCode())
+	}
+}
+
+// TestLauncherSignalHelper re-runs the test binary as a
+// launcher with a fake muse agent, the way TestLeftoverHelper
+// does. The parent test below drives it per signal.
+func TestLauncherSignalHelper(t *testing.T) {
+	if os.Getenv("TEST_LAUNCHER_SIGNAL") == "" {
+		return
+	}
+	if os.Getenv("TEST_LAUNCHER_IGNORE_HUP") != "" {
+		signal.Ignore(syscall.SIGHUP)
+	}
+	if os.Getenv("TEST_LAUNCHER_SIGPIPE") != "" {
+		os.Exit(run([]string{"--provider", "meta", "hi"}))
+	}
+	if os.Getenv("TEST_LAUNCHER_PROMPT") != "" {
+		os.Exit(run([]string{"--provider", "echo"}))
+	}
+	os.Exit(run([]string{"--provider", "echo", "hi"}))
+}
+
+func TestLauncherSignalsStopAgent(t *testing.T) {
+	signals := []struct {
+		name string
+		sig  os.Signal
+		code int
+	}{
+		{"SIGINT", os.Interrupt, 130},
+		{"SIGTERM", syscall.SIGTERM, 143},
+		{"SIGHUP", syscall.SIGHUP, 129},
+	}
+	for _, c := range signals {
+		t.Run(c.name, func(t *testing.T) {
+			checkLauncherSignal(t, c.sig, c.code, false)
+		})
+	}
+	t.Run("IgnoredHUP", func(t *testing.T) {
+		// nohup style: an already ignored SIGHUP is left
+		// alone, so the run survives it and a later SIGTERM
+		// still stops the agent with 143.
+		checkLauncherSignal(t, syscall.SIGTERM, 143, true)
+	})
+}
+
+func checkLauncherSignal(t *testing.T, sig os.Signal, wantCode int, ignoreHUP bool) {
+	t.Helper()
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(dir, "agent.pid")
+	script := "#!/bin/sh\necho $$ > \"$MUSE_PID_FILE\"\nsleep 30\n"
+	if err := os.WriteFile(filepath.Join(bin, "muse"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLauncherSignalHelper$")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"TEST_LAUNCHER_SIGNAL=1",
+		"PATH="+bin+":"+os.Getenv("PATH"),
+		"MUSE_PID_FILE="+pidFile,
+		"META_BENCHMARK_HOME="+home,
+		"MUSE_SESSIONS_DIR="+filepath.Join(dir, "sessions"),
+		"RUN_MUSE_NO_UI=1",
+		"PORT=19991",
+	)
+	if ignoreHUP {
+		cmd.Env = append(cmd.Env, "TEST_LAUNCHER_IGNORE_HUP=1")
+	}
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	agentPID := waitForAgent(t, pidFile)
+	if ignoreHUP {
+		if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("launcher died from an ignored SIGHUP: %v\n%s", err, stderr.String())
+		}
+		if err := syscall.Kill(agentPID, 0); err != nil {
+			t.Fatalf("agent died from an ignored SIGHUP: %v", err)
+		}
+	}
+	if err := cmd.Process.Signal(sig); err != nil {
+		t.Fatal(err)
+	}
+	err := cmd.Wait()
+	code := 0
+	if exitErr, ok := err.(*exec.ExitError); ok {
+		code = exitErr.ExitCode()
+	} else if err != nil {
+		t.Fatalf("wait = %v\n%s", err, stderr.String())
+	}
+	if code != wantCode {
+		t.Errorf("exit = %d, want %d\nstdout: %s\nstderr: %s", code, wantCode, &stdout, &stderr)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if err := syscall.Kill(agentPID, 0); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent %d still alive after %v", agentPID, sig)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "muse-runs", "index.jsonl"))
+	if err != nil {
+		t.Fatalf("index = %v\n%s", err, stderr.String())
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	var last map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if last["status"] != "interrupted" {
+		t.Errorf("last index row status = %v, want interrupted: %v", last["status"], last)
+	}
+}
+
+func launcherFixture(t *testing.T, script string, env ...string) (*exec.Cmd, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(dir, "agent.pid")
+	if err := os.WriteFile(filepath.Join(bin, "muse"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLauncherSignalHelper$")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"TEST_LAUNCHER_SIGNAL=1",
+		"PATH="+bin+":"+os.Getenv("PATH"),
+		"MUSE_PID_FILE="+pidFile,
+		"META_BENCHMARK_HOME="+home,
+		"MUSE_SESSIONS_DIR="+filepath.Join(dir, "sessions"),
+		"RUN_MUSE_NO_UI=1",
+		"PORT=19991",
+	)
+	cmd.Env = append(cmd.Env, env...)
+	return cmd, home, pidFile
+}
+
+func waitLauncher(t *testing.T, cmd *exec.Cmd, timeout time.Duration) (int, bool) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return exitErr.ExitCode(), true
+		}
+		if err != nil {
+			t.Fatalf("wait = %v", err)
+		}
+		return 0, true
+	case <-time.After(timeout):
+		_ = cmd.Process.Kill()
+		<-done
+		return 0, false
+	}
+}
+
+func lastIndexRow(t *testing.T, home string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, "muse-runs", "index.jsonl"))
+	if err != nil {
+		t.Fatalf("index = %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	var last map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	return last
+}
+
+// A stdout reader going away mid-run must not kill the launcher
+// and orphan the agent. The fake lands calls in its session log
+// so the live watch keeps printing while it runs.
+func TestLauncherSurvivesBrokenStdoutPipe(t *testing.T) {
+	record := `{"recorded_at":1792791769858843,"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"model_completed","duration_ms":10,"usage":{"input_tokens":10,"output_tokens":1,"cached_tokens":0,"reasoning_tokens":0}}}}`
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" != \"exec\" ]; then echo \"muse 0.0.0-test\"; exit 0; fi\n" +
+		"echo $$ > \"$MUSE_PID_FILE\"\n" +
+		"sid=\"\"\n" +
+		"while [ $# -gt 0 ]; do case \"$1\" in --session-id) shift; sid=\"$1\";; esac; shift; done\n" +
+		"mkdir -p \"$MUSE_SESSIONS_DIR/$sid\"\n" +
+		"i=0\n" +
+		"while [ $i -lt 40 ]; do echo '" + record + "' >> \"$MUSE_SESSIONS_DIR/$sid/session.jsonl\"; i=$((i+1)); sleep 0.1; done\n" +
+		"sleep 2\n"
+	cmd, home, pidFile := launcherFixture(t, script, "TEST_LAUNCHER_SIGPIPE=1")
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readEnd.Close()
+	cmd.Stdout = writeEnd
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	drained := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, readEnd)
+		close(drained)
+	}()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = writeEnd.Close()
+	agentPID := waitForAgent(t, pidFile)
+	time.Sleep(time.Second)
+	_ = readEnd.Close()
+	<-drained
+	code, exited := waitLauncher(t, cmd, 15*time.Second)
+	if !exited {
+		t.Fatalf("launcher did not finish after stdout closed\nstderr: %s", &stderr)
+	}
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (a SIGPIPE kill shows as -1)\nstderr: %s", code, &stderr)
+	}
+	if err := syscall.Kill(agentPID, 0); err == nil {
+		_ = syscall.Kill(agentPID, syscall.SIGKILL)
+		t.Fatalf("agent %d still alive after the launcher finished", agentPID)
+	}
+	last := lastIndexRow(t, home)
+	if last["status"] == "running" || last["status"] == nil {
+		t.Errorf("last index row = %v, want a final status", last)
+	}
+}
+
+// A run error prints, but a SIGTERM that stopped the run still
+// ends the prompt loop with 143.
+func TestPromptLoopExitsOnTermAfterRunError(t *testing.T) {
+	script := "#!/bin/sh\n" +
+		"echo $$ > \"$MUSE_PID_FILE\"\n" +
+		"idx=\"$META_BENCHMARK_HOME/muse-runs/index.jsonl\"\n" +
+		"rm \"$idx\"; mkdir \"$idx\"\n" +
+		"sleep 30\n"
+	cmd, _, pidFile := launcherFixture(t, script, "TEST_LAUNCHER_PROMPT=1")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	if _, err := io.WriteString(stdin, "hi\n"); err != nil {
+		t.Fatal(err)
+	}
+	agentPID := waitForAgent(t, pidFile)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	code, exited := waitLauncher(t, cmd, 15*time.Second)
+	if !exited {
+		_ = syscall.Kill(agentPID, syscall.SIGKILL)
+		t.Fatalf("launcher waited at the prompt after SIGTERM\nstdout: %s\nstderr: %s", &stdout, &stderr)
+	}
+	if code != 143 {
+		t.Errorf("exit = %d, want 143\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+	}
+}
+
+func waitForAgent(t *testing.T, pidFile string) int {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, err := os.ReadFile(pidFile)
+		if err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				return pid
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent never started: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

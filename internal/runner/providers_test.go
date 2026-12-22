@@ -2,13 +2,18 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"meta-benchmark/internal/pricing"
 )
 
 // Provider tests use fakes only. No paid run ever happens here.
@@ -53,6 +58,187 @@ func TestRunAnthropicRecordsCallAndTotals(t *testing.T) {
 	}
 	if len(result.Timeline) != 1 || result.Timeline[0].WireMS == nil {
 		t.Errorf("timeline = %+v", result.Timeline)
+	}
+}
+
+// The research example joined end to end: 20k fresh input with
+// 100k cached and 1k out on muse-ember-1.0 must cost $0.0029.
+// The stub records usage the way RunAnthropic does, and RunPrompt
+// prices it through ListCost in the same run.
+func TestRunPromptAnthropicEmberCostJoinsRecordingAndPricing(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"muse-ember-1.0","stop_reason":"end_turn",` +
+			`"content":[{"type":"text","text":"pong"}],` +
+			`"usage":{"input_tokens":20000,"cache_read_input_tokens":100000,` +
+			`"cache_creation_input_tokens":0,"output_tokens":1000}}`))
+	}))
+	defer ts.Close()
+	t.Setenv("META_BASE_URL", ts.URL)
+	t.Setenv("MODEL_API_KEY", "test-key")
+	t.Setenv("MUSE_SESSIONS_DIR", t.TempDir())
+	r := New(t.TempDir())
+	r.Out = &strings.Builder{}
+	r.ErrOut = &strings.Builder{}
+	r.AllowanceStartFn = func() *pricing.Allowance { return nil }
+	r.HarnessVersionFn = func(string) *string { return nil }
+	rep, err := r.RunPrompt(context.Background(), "hi",
+		Options{Provider: "anthropic", Model: "muse-ember-1.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Status == nil || *rep.Status != "completed" {
+		t.Fatalf("status = %v", rep.Status)
+	}
+	if rep.CostUSD == nil || math.Abs(*rep.CostUSD-0.0029) > 1e-9 {
+		t.Fatalf("cost = %v, want 0.0029", rep.CostUSD)
+	}
+	if rep.CostSource == nil || *rep.CostSource != "list" {
+		t.Errorf("source = %v, want list", rep.CostSource)
+	}
+}
+
+func TestRunAnthropicTimeoutIsTimeoutNotFailure(t *testing.T) {
+	t.Setenv("MODEL_API_KEY", "test-key")
+	// A stalled header holds the whole exchange past our deadline.
+	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(5 * time.Second)
+	}))
+	defer hang.Close()
+	t.Setenv("META_BASE_URL", hang.URL)
+	result := RunAnthropic(context.Background(), "hi", t.TempDir(), "muse-ember-1.0", 1)
+	if !result.TimedOut || result.Interrupted {
+		t.Fatalf("header stall = %+v, want timed out", result)
+	}
+	if result.ErrorOverride == nil || !strings.Contains(*result.ErrorOverride, "deadline exceeded") {
+		t.Errorf("error = %v", result.ErrorOverride)
+	}
+	// A stalled body answers headers, then holds the read past
+	// the same deadline.
+	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.Sleep(5 * time.Second)
+	}))
+	defer stalled.Close()
+	t.Setenv("META_BASE_URL", stalled.URL)
+	result = RunAnthropic(context.Background(), "hi", t.TempDir(), "muse-ember-1.0", 1)
+	if !result.TimedOut || result.Interrupted {
+		t.Fatalf("body stall = %+v, want timed out", result)
+	}
+	if status := RunStatus(result); status != "timeout" {
+		t.Errorf("status = %q, want timeout", status)
+	}
+	// A caller stop during the same call still records
+	// interrupted, not a timeout.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result = RunAnthropic(ctx, "hi", t.TempDir(), "muse-ember-1.0", 30)
+	if !result.Interrupted || result.TimedOut {
+		t.Fatalf("cancelled = %+v, want interrupted", result)
+	}
+	// A caller stop that lands mid-body, after the stalled
+	// server above has flushed its headers, is interrupted too.
+	ctx, cancel = context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+	result = RunAnthropic(ctx, "hi", t.TempDir(), "muse-ember-1.0", 30)
+	if !result.Interrupted || result.TimedOut {
+		t.Fatalf("mid-body cancelled = %+v, want interrupted", result)
+	}
+}
+
+// Failing fast must not lose what a report always carries. A
+// timeout or a Ctrl+C through RunPrompt keeps its command,
+// stderr.log and events.jsonl for header stalls and body stalls.
+func TestRunPromptAnthropicStopsKeepReportDetails(t *testing.T) {
+	hangHeader := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(5 * time.Second):
+		case <-r.Context().Done():
+		}
+	})
+	stallBody := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-time.After(5 * time.Second):
+		case <-r.Context().Done():
+		}
+	})
+	cases := []struct {
+		name       string
+		handler    http.Handler
+		timeoutSec int
+		cancel     bool
+		status     string
+	}{
+		{"header_timeout", hangHeader, 1, false, "timeout"},
+		{"body_timeout", stallBody, 1, false, "timeout"},
+		{"header_cancel", hangHeader, 30, true, "interrupted"},
+		{"body_cancel", stallBody, 30, true, "interrupted"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(tc.handler)
+			defer ts.Close()
+			t.Setenv("META_BASE_URL", ts.URL)
+			t.Setenv("MODEL_API_KEY", "test-key")
+			t.Setenv("MUSE_SESSIONS_DIR", t.TempDir())
+			r := New(t.TempDir())
+			r.Out = &strings.Builder{}
+			r.ErrOut = &strings.Builder{}
+			r.AllowanceStartFn = func() *pricing.Allowance { return nil }
+			r.HarnessVersionFn = func(string) *string { return nil }
+			ctx := context.Background()
+			cancelCtx := func() {}
+			if tc.cancel {
+				ctx, cancelCtx = context.WithCancel(ctx)
+				go func() {
+					time.Sleep(200 * time.Millisecond)
+					cancelCtx()
+				}()
+			}
+			defer cancelCtx()
+			rep, err := r.RunPrompt(ctx, "hi",
+				Options{Provider: "anthropic", Model: "muse-ember-1.0", Timeout: &tc.timeoutSec})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Status == nil || *rep.Status != tc.status {
+				t.Fatalf("status = %v, want %s", rep.Status, tc.status)
+			}
+			if rep.Command == nil || *rep.Command == "" {
+				t.Fatalf("command = %v, want non-null", rep.Command)
+			}
+			runDir := filepath.Join(r.DataDir, *rep.RunID)
+			for _, name := range []string{"stderr.log", "events.jsonl"} {
+				if _, err := os.Stat(filepath.Join(runDir, name)); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+			data, err := os.ReadFile(filepath.Join(runDir, "report.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var onDisk struct {
+				Command *string `json:"command"`
+			}
+			if err := json.Unmarshal(data, &onDisk); err != nil {
+				t.Fatal(err)
+			}
+			if onDisk.Command == nil || *onDisk.Command == "" {
+				t.Errorf("report.json command = %v, want non-null", onDisk.Command)
+			}
+		})
 	}
 }
 

@@ -26,7 +26,7 @@ A **prompt** is the instruction you submit. **One-shot** means it contains the w
 | Running | The launcher registered the attempt. Available counters may still change. |
 | Completed | The runner recorded successful execution. Imported turns require a recorded outcome. Read the task chip and inspect the actual answer. |
 | Failed | Execution ended unsuccessfully, for example with a nonzero exit or a Codex turn error. Read the report's error field and stderr if available. |
-| Timeout | The runner reached a time limit and stopped the agent. A transport error on a direct API request can instead appear as failed. |
+| Timeout | The runner reached a time limit and stopped the run. On a direct API request the run still reports timeout. A transport error there appears as failed. |
 | Interrupted | The run was stopped, for example with Ctrl+C. The server can also display this for an old running entry with no final report after its timeout and grace period. |
 | Needs approval (`needs_approval`) | The watcher detected an operation waiting for approval and stopped the run. The requested tool can appear in the report. |
 | Unknown | The log did not establish an interactive turn's outcome. It is excluded from completed-run medians. |

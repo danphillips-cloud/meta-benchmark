@@ -124,6 +124,18 @@ func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeco
 	req.Header.Set("anthropic-version", "2023-06-01")
 
 	started := time.Now()
+	// early carries what the normal path always records, so a
+	// timeout or a Ctrl+C keeps its command and artifacts.
+	early := func(result Result, errText string) Result {
+		_ = os.WriteFile(filepath.Join(runDir, "events.jsonl"), nil, 0o644)
+		_ = os.WriteFile(filepath.Join(runDir, "stderr.log"), []byte(errText), 0o644)
+		result.WallMS = roundMS(time.Since(started))
+		result.Command = &command
+		if result.Calls == nil {
+			result.Calls = []report.Call{}
+		}
+		return result
+	}
 	var data map[string]any
 	exitCode := 0
 	var errorText *string
@@ -132,16 +144,40 @@ func RunAnthropic(ctx context.Context, prompt, runDir, model string, timeoutSeco
 	case doErr != nil && ctx.Err() != nil:
 		// Ctrl+C during the direct call records an interrupted
 		// run with exit 130, like the Python exception path.
-		return Result{WallMS: roundMS(time.Since(started)), ExitCode: 130,
-			Interrupted: true, Calls: []report.Call{}}
+		return early(Result{ExitCode: 130,
+			Interrupted: true, Calls: []report.Call{}}, "")
+	case doErr != nil && reqCtx.Err() == context.DeadlineExceeded:
+		// Our own deadline expired while the caller is still
+		// live, so the run timed out instead of failing.
+		msg := doErr.Error()
+		return early(Result{ExitCode: 1,
+			TimedOut: true, Calls: []report.Call{}, ErrorOverride: &msg}, msg)
 	case doErr != nil:
 		exitCode = 1
 		msg := doErr.Error()
 		errorText = &msg
 		data = map[string]any{}
 	default:
-		raw, _ := io.ReadAll(resp.Body)
+		raw, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
+		// A timeout or a Ctrl+C can land mid-body, so a read
+		// error needs the same checks as a request error.
+		if readErr != nil && ctx.Err() != nil {
+			return early(Result{ExitCode: 130,
+				Interrupted: true, Calls: []report.Call{}}, "")
+		}
+		if readErr != nil && reqCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			msg := readErr.Error()
+			return early(Result{ExitCode: 1,
+				TimedOut: true, Calls: []report.Call{}, ErrorOverride: &msg}, msg)
+		}
+		if readErr != nil {
+			exitCode = 1
+			msg := readErr.Error()
+			errorText = &msg
+			data = map[string]any{}
+			break
+		}
 		if resp.StatusCode >= 400 {
 			exitCode = resp.StatusCode
 			data = map[string]any{}
@@ -403,7 +439,8 @@ func RunClaudeCode(ctx context.Context, prompt, runDir, model string,
 	}
 	result := Result{
 		SessionID: parsed.SessionID, WallMS: proc.WallMS, ExitCode: exitCode,
-		TimedOut: proc.TimedOut, Interrupted: proc.Interrupted, Reply: parsed.Reply,
+		TimedOut: proc.TimedOut, Interrupted: proc.Interrupted,
+		ApprovalStop: proc.ApprovalStop, Reply: parsed.Reply,
 		Calls: calls, Timeline: timeline, Command: &command,
 		UsageModel: parsed.UsageModel, ErrorOverride: errorText,
 		APIMS: parsed.APIMS, TTFTMS: parsed.TTFTMS, NumTurns: parsed.NumTurns,
@@ -533,6 +570,7 @@ func RunCodex(ctx context.Context, prompt, runDir, model string,
 	result.ExitCode = proc.ExitCode
 	result.TimedOut = proc.TimedOut
 	result.Interrupted = proc.Interrupted
+	result.ApprovalStop = proc.ApprovalStop
 	result.BillingMode = &billing
 	if !parsed.Completed && result.ErrorOverride == nil {
 		msg := "Codex stream ended without turn.completed"

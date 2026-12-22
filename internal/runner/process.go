@@ -32,11 +32,15 @@ type StampedLine struct {
 
 // ProcResult is the exit state of one harness process.
 type ProcResult struct {
-	WallMS        int64
-	ExitCode      int
-	TimedOut      bool
-	Interrupted   bool
-	Lines         []StampedLine
+	WallMS      int64
+	ExitCode    int
+	TimedOut    bool
+	Interrupted bool
+	Lines       []StampedLine
+	// ApprovalStop records that a watch verdict stopped the run.
+	// NeedsApproval may still be nil when the approval record
+	// carried no tool name.
+	ApprovalStop  bool
 	NeedsApproval *string
 }
 
@@ -217,6 +221,7 @@ loop:
 		}
 		if watch != nil {
 			if verdict := watch(); verdict != nil {
+				result.ApprovalStop = true
 				result.NeedsApproval = verdict.Tool
 				exitCode = stop()
 				break loop
