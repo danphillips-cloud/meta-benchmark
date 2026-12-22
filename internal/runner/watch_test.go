@@ -88,12 +88,18 @@ func TestRunWatchEndedSessionRecordsTurns(t *testing.T) {
 func TestRunRetroImportsOnceAndSkipsOwned(t *testing.T) {
 	sessionSetup(t, "fake-retro", "session-turns.jsonl")
 	r := quietRunner(t)
-	r.RunRetro()
+	code, err := r.RunRetro(context.Background())
+	if err != nil || code != 0 {
+		t.Fatalf("retro = code %d err %v", code, err)
+	}
 	rows := readIndex(t, r)
 	if len(rows) != 2 {
 		t.Fatalf("first retro rows = %d", len(rows))
 	}
-	r.RunRetro()
+	code, err = r.RunRetro(context.Background())
+	if err != nil || code != 0 {
+		t.Fatalf("second retro = code %d err %v", code, err)
+	}
 	if rows := readIndex(t, r); len(rows) != 2 {
 		t.Fatalf("second retro must import nothing, rows = %d", len(rows))
 	}
@@ -104,6 +110,29 @@ func TestRunRetroImportsOnceAndSkipsOwned(t *testing.T) {
 	for _, row := range rows {
 		if row["provider"] != "muse-retro" {
 			t.Errorf("row provider = %v", row["provider"])
+		}
+	}
+}
+
+func TestRunRetroCancelledContextStops(t *testing.T) {
+	sessionSetup(t, "fake-cancel", "session-turns.jsonl")
+	r := quietRunner(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	code, err := r.RunRetro(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 130 {
+		t.Fatalf("code = %d, want 130", code)
+	}
+	out := r.Out.(*strings.Builder).String()
+	if !strings.Contains(out, "Interrupted. Recorded 0 turn(s) before stopping.") {
+		t.Errorf("out = %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(r.DataDir, "index.jsonl")); !os.IsNotExist(err) {
+		if rows := readIndex(t, r); len(rows) != 0 {
+			t.Errorf("cancelled retro must record nothing, rows = %d", len(rows))
 		}
 	}
 }

@@ -312,15 +312,24 @@ func ListSessionLogs() []string {
 
 // RunRetro records finished turns from every Muse session
 // log on disk. Read-only on the logs.
-func (r *Runner) RunRetro() error {
+func (r *Runner) RunRetro(ctx context.Context) (int, error) {
 	out := r.Out
 	if out == nil {
 		out = os.Stdout
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// stop reports a stop with the turns landed so far, and
+	// exits 130 the way the other run paths do.
+	stop := func(landed int) (int, error) {
+		fmt.Fprintf(out, "Interrupted. Recorded %d turn(s) before stopping.\n", landed)
+		return 130, nil
+	}
 	files := ListSessionLogs()
 	if len(files) == 0 {
 		fmt.Fprintln(out, "No Muse session logs found.")
-		return nil
+		return 0, nil
 	}
 	type sessionInfo struct {
 		first     int64
@@ -330,6 +339,11 @@ func (r *Runner) RunRetro() error {
 	var sessions []sessionInfo
 	seenIDs := map[string]bool{}
 	for _, path := range files {
+		select {
+		case <-ctx.Done():
+			return stop(0)
+		default:
+		}
 		sessionID := filepath.Base(filepath.Dir(path))
 		if seenIDs[sessionID] {
 			continue
@@ -361,11 +375,17 @@ func (r *Runner) RunRetro() error {
 		bySession = append(bySession, SessionTurns{s.sessionID, s.turns})
 	}
 	repairs := RetroRepairs(entries, bySession)
+	repaired := 0
 	for _, repair := range repairs {
+		select {
+		case <-ctx.Done():
+			return stop(repaired)
+		default:
+		}
 		runID, _ := repair.Entry["run_id"].(string)
 		runDir := filepath.Join(r.DataDir, runID)
 		if err := os.MkdirAll(runDir, 0o755); err != nil {
-			return err
+			return 1, err
 		}
 		provider, _ := repair.Entry["provider"].(string)
 		command, _ := repair.Entry["command"].(string)
@@ -374,8 +394,9 @@ func (r *Runner) RunRetro() error {
 		}
 		sid, _ := repair.Entry["session_id"].(string)
 		if _, err := r.writeTurn(repair.Turn, sid, provider, command, runID, runDir); err != nil {
-			return err
+			return 1, err
 		}
+		repaired++
 	}
 	if len(repairs) > 0 {
 		fmt.Fprintf(out, "Repaired %d earlier turn(s) that had no recorded outcome.\n", len(repairs))
@@ -390,8 +411,13 @@ func (r *Runner) RunRetro() error {
 	landed := map[string]int{}
 	imported := 0
 	for _, p := range plan {
+		select {
+		case <-ctx.Done():
+			return stop(repaired + imported)
+		default:
+		}
 		if _, err := r.RecordWatchTurn(p.Turn, p.SessionID, "muse-retro", "meta-benchmark --retro", true); err != nil {
-			return err
+			return 1, err
 		}
 		landed[p.SessionID]++
 		imported++
@@ -404,7 +430,7 @@ func (r *Runner) RunRetro() error {
 	}
 	fmt.Fprintf(out, "Retro done. Imported %d turn(s) from %d session(s). Skipped %d turn(s) already recorded.%s\n",
 		imported, len(landed), candidates-imported, r.UISuffix())
-	return nil
+	return 0, nil
 }
 
 func recordTS(e muselog.Record) (int64, bool) {

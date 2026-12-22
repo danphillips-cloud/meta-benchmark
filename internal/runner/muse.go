@@ -42,6 +42,7 @@ type Result struct {
 	ExitCode        int
 	TimedOut        bool
 	Interrupted     bool
+	ApprovalStop    bool
 	Reply           string
 	Calls           []report.Call
 	Timeline        []report.TimelineRow
@@ -319,7 +320,8 @@ func RunMuseExec(ctx context.Context, prompt, runDir, provider, model string,
 	return Result{
 		SessionID: &sid, WallMS: proc.WallMS, ExitCode: proc.ExitCode,
 		TimedOut: proc.TimedOut, Interrupted: proc.Interrupted,
-		Reply: reply, Calls: ToReportCalls(calls),
+		ApprovalStop: proc.ApprovalStop,
+		Reply:        reply, Calls: ToReportCalls(calls),
 		Timeline: ToReportTimeline(muselog.TimelineRows(records)),
 		Command:  &command, UsageModel: usageModel,
 		NeedsApproval: proc.NeedsApproval, AllowanceEnd: allowanceEnd, records: records,

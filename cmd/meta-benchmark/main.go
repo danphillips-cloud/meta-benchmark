@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	webui "meta-benchmark"
@@ -201,6 +202,14 @@ func run(argv []string) int {
 	// SIGINT as ignored. Restore the default disposition first,
 	// then install our own handling for runs.
 	signal.Reset(os.Interrupt)
+	// A reader closing our stdout pipe mid-run must not kill
+	// the launcher and orphan the agent. Receiving SIGPIPE on
+	// a channel nothing acts on turns the write into an EPIPE
+	// error instead. Notify, not Ignore, so the agent process
+	// does not inherit an ignored SIGPIPE.
+	pipeCh := make(chan os.Signal, 1)
+	signal.Notify(pipeCh, syscall.SIGPIPE)
+	defer signal.Stop(pipeCh)
 	if len(argv) == 1 && argv[0] == "--version" {
 		fmt.Println(versionString())
 		return 0
@@ -332,7 +341,7 @@ func run(argv []string) int {
 	r := runner.New(dataDir)
 
 	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, os.Interrupt)
+	signal.Notify(sigCh, stopSignals()...)
 	defer signal.Stop(sigCh)
 
 	if args.suite {
@@ -375,13 +384,16 @@ func run(argv []string) int {
 		ui.Ensure()
 		r.UIURL = ui.URL()
 		r.UIEnabled = ui.Enabled()
-		ctx, cancel := runContext(sigCh)
+		ctx, cancel, stop := runContext(sigCh)
 		code, runErr := r.RunSuite(ctx, args.suitePath, args.timeout,
 			args.repeat, false, args.resume, args.fresh, manifest)
 		cancel()
 		if runErr != nil {
 			fmt.Fprintln(os.Stderr, runErr)
 			return 1
+		}
+		if code == 130 {
+			code = stop.exitCode()
 		}
 		return code
 	}
@@ -391,7 +403,7 @@ func run(argv []string) int {
 	r.UIEnabled = ui.Enabled()
 
 	if args.watch {
-		ctx, cancel := runContext(sigCh)
+		ctx, cancel, _ := runContext(sigCh)
 		err := r.RunWatch(ctx, args.watchSession)
 		cancel()
 		if err != nil {
@@ -401,18 +413,24 @@ func run(argv []string) int {
 		return 0
 	}
 	if args.retro {
-		if err := r.RunRetro(); err != nil {
+		ctx, cancel, stop := runContext(sigCh)
+		code, err := r.RunRetro(ctx)
+		cancel()
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		return 0
+		if code == 130 {
+			code = stop.exitCode()
+		}
+		return code
 	}
 
 	prompt := strings.TrimSpace(strings.Join(args.promptWords, " "))
 	opts := runner.Options{Provider: provider, Model: model,
 		Minimal: args.minimal, Timeout: args.timeout}
 	if prompt != "" && args.hasCompare {
-		ctx, cancel := runContext(sigCh)
+		ctx, cancel, stop := runContext(sigCh)
 		code, runErr := r.RunCompare(ctx, prompt, args.compare, args.minimal,
 			args.timeout, repeat, args.race)
 		cancel()
@@ -420,10 +438,13 @@ func run(argv []string) int {
 			fmt.Fprintln(os.Stderr, runErr)
 			return 1
 		}
+		if code == 130 {
+			code = stop.exitCode()
+		}
 		return code
 	}
 	if prompt != "" {
-		ctx, cancel := runContext(sigCh)
+		ctx, cancel, stop := runContext(sigCh)
 		rep, runErr := r.RunPrompt(ctx, prompt, opts)
 		cancel()
 		if runErr != nil {
@@ -433,6 +454,9 @@ func run(argv []string) int {
 		status := ""
 		if rep.Status != nil {
 			status = *rep.Status
+		}
+		if status == "interrupted" {
+			return stop.exitCode()
 		}
 		return runner.ExitCodeFor(status)
 	}
@@ -459,9 +483,12 @@ func run(argv []string) int {
 			promptStr = "muse[" + mode + "]> "
 		}
 		fmt.Print(promptStr)
-		line, interrupted := readLine(reader, sigCh)
-		if interrupted {
+		line, sig := readLine(reader, sigCh)
+		if sig != nil {
 			fmt.Println()
+			if sig != os.Interrupt {
+				return exitForSignal(sig)
+			}
 			break
 		}
 		if line == nil {
@@ -476,7 +503,7 @@ func run(argv []string) int {
 		case "message":
 			fmt.Println(result.Text)
 		case "prompt":
-			ctx, cancel := runContext(sigCh)
+			ctx, cancel, stop := runContext(sigCh)
 			var runErr error
 			if mode == "single" {
 				_, runErr = r.RunPrompt(ctx, result.Text, opts)
@@ -487,16 +514,88 @@ func run(argv []string) int {
 			cancel()
 			if runErr != nil {
 				fmt.Fprintln(os.Stderr, runErr)
-				continue
+			}
+			if stop.sawNonInterrupt() {
+				return stop.exitCode()
 			}
 			// A Ctrl+C that stopped the run was consumed by the
-			// run context. The loop carries on, .
+			// run context. The loop carries on.
 		}
 	}
 	return 0
 }
 
-func readLine(reader *bufio.Reader, sigCh <-chan os.Signal) (*string, bool) {
+// stopSignals are the signals that stop a run: Ctrl+C plus
+// SIGTERM and SIGHUP, so the launcher no longer orphans the
+// agent when it is killed. SIGHUP is left alone when it was
+// already ignored, so nohup still works.
+func stopSignals() []os.Signal { return stopSignalsWith(signal.Ignored) }
+
+// stopSignalsWith takes the ignored check as an argument, so
+// tests can cover the nohup case without mutating the test
+// process. signal.Reset does not undo signal.Ignore, so a test
+// that ignored SIGHUP for real would leave it ignored for every
+// child it spawns later.
+func stopSignalsWith(ignored func(os.Signal) bool) []os.Signal {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
+}
+
+// exitForSignal maps a stop signal onto the shell convention:
+// Ctrl+C is 130, SIGTERM is 143 and SIGHUP is 129.
+func exitForSignal(sig os.Signal) int {
+	switch sig {
+	case syscall.SIGTERM:
+		return 143
+	case syscall.SIGHUP:
+		return 129
+	default:
+		return 130
+	}
+}
+
+// stopInfo records which signal stopped the run, so the
+// launcher exit follows the shell convention while the stored
+// status stays interrupted.
+type stopInfo struct {
+	sig atomic.Value // os.Signal, unset when no signal arrived
+}
+
+func (s *stopInfo) note(sig os.Signal) { s.sig.Store(sig) }
+
+func (s *stopInfo) signal() os.Signal {
+	if v := s.sig.Load(); v != nil {
+		if sig, ok := v.(os.Signal); ok {
+			return sig
+		}
+	}
+	return nil
+}
+
+// exitCode is 130 when no signal arrived, for the plain
+// Ctrl+C path the runner tests exercise without a launcher.
+func (s *stopInfo) exitCode() int {
+	if sig := s.signal(); sig != nil {
+		return exitForSignal(sig)
+	}
+	return 130
+}
+
+// sawNonInterrupt reports a SIGTERM or SIGHUP stop. The prompt
+// loop exits on those and carries on after Ctrl+C.
+func (s *stopInfo) sawNonInterrupt() bool {
+	switch s.signal() {
+	case syscall.SIGTERM, syscall.SIGHUP:
+		return true
+	default:
+		return false
+	}
+}
+
+func readLine(reader *bufio.Reader, sigCh <-chan os.Signal) (*string, os.Signal) {
 	type result struct {
 		line string
 		err  error
@@ -507,28 +606,31 @@ func readLine(reader *bufio.Reader, sigCh <-chan os.Signal) (*string, bool) {
 		ch <- result{line, err}
 	}()
 	select {
-	case <-sigCh:
-		return nil, true
+	case sig := <-sigCh:
+		return nil, sig
 	case res := <-ch:
 		if res.err != nil && res.line == "" {
-			return nil, false
+			return nil, nil
 		}
 		line := strings.TrimRight(res.line, "\n")
-		return &line, false
+		return &line, nil
 	}
 }
 
-// runContext cancels when the next Ctrl+C lands on sigCh.
-func runContext(sigCh <-chan os.Signal) (context.Context, context.CancelFunc) {
+// runContext cancels when the next stop signal lands on sigCh,
+// recording which signal arrived for the launcher exit code.
+func runContext(sigCh <-chan os.Signal) (context.Context, context.CancelFunc, *stopInfo) {
 	ctx, cancel := context.WithCancel(context.Background())
+	stop := &stopInfo{}
 	go func() {
 		select {
-		case <-sigCh:
+		case sig := <-sigCh:
+			stop.note(sig)
 			cancel()
 		case <-ctx.Done():
 		}
 	}()
-	return ctx, cancel
+	return ctx, cancel, stop
 }
 
 func runServe() int {

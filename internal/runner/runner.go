@@ -189,7 +189,8 @@ func (r *Runner) WriteRun(runDir string, rep report.Report) error {
 
 // RunStatus maps a provider result onto a run status.
 func RunStatus(result Result) string {
-	if result.NeedsApproval != nil && *result.NeedsApproval != "" {
+	if result.ApprovalStop ||
+		(result.NeedsApproval != nil && *result.NeedsApproval != "") {
 		return "needs_approval"
 	}
 	if result.TimedOut {
@@ -455,9 +456,15 @@ func (r *Runner) PrintSummary(rep report.Report, result Result, runDir string) {
 	}
 	workspace := filepath.Join(runDir, "workspace")
 	switch {
-	case status == "needs_approval":
+	case status == "needs_approval" && result.NeedsApproval != nil && *result.NeedsApproval != "":
 		fmt.Fprintf(out, "WARNING: stopped. Waiting for approval: %s. The run was stopped at once instead of waiting. Partial files are in %s\n",
 			strVal(result.NeedsApproval), workspace)
+	case status == "needs_approval":
+		fmt.Fprintf(out, "WARNING: stopped. Waiting for approval. The run was stopped at once instead of waiting. Partial files are in %s\n",
+			workspace)
+	case status == "timeout" && strVal(rep.Provider) == "anthropic":
+		fmt.Fprintf(out, "Timed out after %d seconds. That is the run cap, not a crash\n",
+			intVal(rep.TimeoutSeconds))
 	case status == "timeout":
 		fmt.Fprintf(out, "Timed out after %d seconds. That is the run cap, not a crash. Partial files are in %s\n",
 			intVal(rep.TimeoutSeconds), workspace)
@@ -710,6 +717,9 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, opts Options) (re
 	switch {
 	case result.NeedsApproval != nil && *result.NeedsApproval != "":
 		msg := "waiting for approval: " + *result.NeedsApproval
+		rep.Error = &msg
+	case result.ApprovalStop:
+		msg := "waiting for approval"
 		rep.Error = &msg
 	case result.ErrorOverride != nil && *result.ErrorOverride != "":
 		rep.Error = result.ErrorOverride

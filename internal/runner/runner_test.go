@@ -31,8 +31,9 @@ func fakeResult(overrides Result) Result {
 	if overrides.ExitCode != 0 {
 		base.ExitCode = overrides.ExitCode
 	}
-	if overrides.TimedOut || overrides.Interrupted {
+	if overrides.TimedOut || overrides.Interrupted || overrides.ApprovalStop {
 		base.TimedOut, base.Interrupted = overrides.TimedOut, overrides.Interrupted
+		base.ApprovalStop = overrides.ApprovalStop
 	}
 	if overrides.NeedsApproval != nil {
 		base.NeedsApproval = overrides.NeedsApproval
@@ -215,6 +216,32 @@ func TestRunPromptStatuses(t *testing.T) {
 				t.Errorf("summary = %q", out.String())
 			}
 		}
+	}
+}
+
+// A verdict with no tool name still stops the run, and the
+// messages name no tool.
+func TestRunPromptNilToolNeedsApproval(t *testing.T) {
+	r, out := newFakeRunner(t, fakeResult(Result{ApprovalStop: true, ExitCode: -15}))
+	rep, err := r.RunPrompt(context.Background(), "hi", Options{Provider: "meta"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Status == nil || *rep.Status != "needs_approval" {
+		t.Fatalf("status = %v, want needs_approval", rep.Status)
+	}
+	if rep.Error == nil || *rep.Error != "waiting for approval" {
+		t.Errorf("error = %v, want plain waiting for approval", rep.Error)
+	}
+	if rep.NeedsApprovalTool != nil {
+		t.Errorf("tool = %v, want null when the log named none", rep.NeedsApprovalTool)
+	}
+	text := out.String()
+	if !strings.Contains(text, "WARNING: stopped. Waiting for approval.") {
+		t.Errorf("summary = %q", text)
+	}
+	if strings.Contains(text, "approval: .") || strings.Contains(text, "approval:  ") {
+		t.Errorf("summary names a tool it does not have: %q", text)
 	}
 }
 

@@ -68,10 +68,9 @@ type Tokens struct {
 }
 
 // ListCost returns (cost, pricing used) at Meta's list, or
-// (nil, nil). Token semantics differ per path. Totals record
-// input including cached tokens, so the fresh part is input
-// minus cached. Calls record input and cached as separate
-// additive counts. Strict: any needed count missing gives nil.
+// (nil, nil). One rule covers every path: input includes cached
+// tokens, so the fresh part is input minus cached. Strict: any
+// needed count missing gives nil.
 func ListCost(model string, totals *Tokens, calls []Tokens) (*float64, *Used) {
 	price, ok := ListPrices[model]
 	if !ok {
@@ -96,11 +95,15 @@ func ListCost(model string, totals *Tokens, calls []Tokens) (*float64, *Used) {
 			if c.Input == nil || c.Cached == nil || c.Output == nil {
 				return nil, nil
 			}
+			fresh := *c.Input - *c.Cached
+			if fresh < 0 {
+				return nil, nil
+			}
 			rates := price.Rates
-			if *c.Input+*c.Cached > price.LongContext.OverInputTokens {
+			if *c.Input > price.LongContext.OverInputTokens {
 				rates, crossed = price.LongContext.Rates, price.LongContext
 			}
-			cost += charge(rates, *c.Input, *c.Cached, *c.Output)
+			cost += charge(rates, fresh, *c.Cached, *c.Output)
 		}
 	case totals != nil:
 		if totals.Input == nil || totals.Cached == nil || totals.Output == nil {
@@ -116,7 +119,11 @@ func ListCost(model string, totals *Tokens, calls []Tokens) (*float64, *Used) {
 			if c.Input == nil || c.Cached == nil || c.Output == nil {
 				return nil, nil
 			}
-			cost += charge(price.Rates, *c.Input, *c.Cached, *c.Output)
+			fresh := *c.Input - *c.Cached
+			if fresh < 0 {
+				return nil, nil
+			}
+			cost += charge(price.Rates, fresh, *c.Cached, *c.Output)
 		}
 	default:
 		return nil, nil
