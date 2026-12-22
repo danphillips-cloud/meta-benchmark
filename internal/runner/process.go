@@ -71,11 +71,11 @@ func (s *lineSink) since(index int) []StampedLine {
 	return append([]StampedLine(nil), s.lines[index:]...)
 }
 
-// lineWriter is the child stdout target. Writing through a
-// writer instead of reading a manual pipe matters: Cmd.Wait
-// closes a StdoutPipe on exit and can drop buffered output,
-// including a final result line. With a writer, Wait drains
-// every byte before it returns.
+// lineWriter receives the child stdout from the copy
+// goroutine. The child writes to our own pipe, so Cmd.Wait
+// can return at the leader exit instead of draining output
+// a background child still holds. The drain after exit, and
+// flushRemainder once the copy ends, keep the final line.
 type lineWriter struct {
 	mu      sync.Mutex
 	sink    *lineSink
@@ -121,11 +121,21 @@ func roundMS(d time.Duration) int64 {
 	return int64(math.RoundToEven(float64(d) / float64(time.Millisecond)))
 }
 
+// copyOutput copies the child pipe into the line writer. It
+// owns the normal read close, at EOF or after a failed write,
+// so a failed events file gives the child an error instead
+// of leaving it blocked on a full pipe.
+func copyOutput(w io.Writer, r io.Reader, closeRead func()) {
+	defer closeRead()
+	_, _ = io.Copy(w, r)
+}
+
 // RunProcess runs one harness process in its own process
 // group, writing stdout to stdoutPath and stderr beside it.
 // The context carries target-independent stops (race legs and
 // Ctrl+C). Timeout and stops send SIGTERM to the group, then
-// SIGKILL after 10 seconds, .
+// SIGKILL after 10 seconds. Wall time ends when the leader
+// exits, not when its output finishes draining.
 func RunProcess(ctx context.Context, argv []string, cwd string, env []string,
 	stdoutPath string, timeoutSeconds int, inputText *string,
 	watch WatchFunc, sink *lineSink) (ProcResult, error) {
@@ -148,22 +158,35 @@ func RunProcess(ctx context.Context, argv []string, cwd string, env []string,
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// A detached descendant holding stdout must not defeat the
-	// timeout. The leader's exit is the end, with a short grace
-	// for its output to drain.
-	cmd.WaitDelay = time.Second
 	cmd.Stderr = errFile
 	writer := &lineWriter{sink: sink, file: outFile, started: started}
-	cmd.Stdout = writer
+	outRead, outWrite, err := os.Pipe()
+	if err != nil {
+		return ProcResult{}, err
+	}
+	// One guarded close for the read end. The copy goroutine
+	// owns the normal close, and the drain after exit calls
+	// it only when its grace runs out.
+	closeRead := sync.OnceFunc(func() { _ = outRead.Close() })
+	defer closeRead() // covers a failed Start
+	cmd.Stdout = outWrite
+	copied := make(chan struct{})
+	go func() {
+		copyOutput(writer, outRead, closeRead)
+		close(copied)
+	}()
 	var stdin io.WriteCloser
 	if inputText != nil {
 		stdin, err = cmd.StdinPipe()
 		if err != nil {
+			_ = outWrite.Close()
 			return ProcResult{}, err
 		}
 	}
-	if err := cmd.Start(); err != nil {
-		return ProcResult{}, err
+	startErr := cmd.Start()
+	_ = outWrite.Close()
+	if startErr != nil {
+		return ProcResult{}, startErr
 	}
 
 	if inputText != nil {
@@ -173,8 +196,14 @@ func RunProcess(ctx context.Context, argv []string, cwd string, env []string,
 		}()
 	}
 
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	// Stamp the exit where Wait returns. Reading the clock
+	// in the poll loop would charge the run for a slow watch.
+	type procExit struct {
+		err error
+		at  time.Time
+	}
+	done := make(chan procExit, 1)
+	go func() { err := cmd.Wait(); done <- procExit{err, time.Now()} }()
 
 	// reapGroup leaves nothing in the leader's group writing
 	// files or holding the pipe once the leader exits. A clean
@@ -192,17 +221,17 @@ func RunProcess(ctx context.Context, argv []string, cwd string, env []string,
 		}
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	stop := func() int {
+	stop := func() (int, time.Time) {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-		var waitErr error
+		var ex procExit
 		select {
-		case waitErr = <-done:
+		case ex = <-done:
 		case <-time.After(10 * time.Second):
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			waitErr = <-done
+			ex = <-done
 		}
 		reapGroup()
-		return exitCodeOf(cmd, waitErr)
+		return exitCodeOf(cmd, ex.err), ex.at
 	}
 
 	result := ProcResult{}
@@ -211,11 +240,18 @@ func RunProcess(ctx context.Context, argv []string, cwd string, env []string,
 		deadline = started.Add(time.Duration(timeoutSeconds) * time.Second)
 	}
 	exitCode := 0
+	var exitedAt time.Time
+	// finish applies one deadline rule wherever the exit is
+	// noticed, in the 250 ms wait or after a watch.
+	finish := func(ex procExit) {
+		exitCode, exitedAt = exitCodeOf(cmd, ex.err), ex.at
+		result.TimedOut = !deadline.IsZero() && ex.at.After(deadline)
+	}
 loop:
 	for {
 		select {
-		case waitErr := <-done:
-			exitCode = exitCodeOf(cmd, waitErr)
+		case ex := <-done:
+			finish(ex)
 			break loop
 		case <-time.After(250 * time.Millisecond):
 		}
@@ -223,24 +259,42 @@ loop:
 			if verdict := watch(); verdict != nil {
 				result.ApprovalStop = true
 				result.NeedsApproval = verdict.Tool
-				exitCode = stop()
+				exitCode, exitedAt = stop()
 				break loop
 			}
+		}
+		// The agent may have finished while watch ran. A
+		// finish inside the limit is a completion, never a
+		// timeout or an interrupt noticed too late.
+		select {
+		case ex := <-done:
+			finish(ex)
+			break loop
+		default:
 		}
 		select {
 		case <-ctx.Done():
 			result.Interrupted = true
-			exitCode = stop()
+			exitCode, exitedAt = stop()
 			break loop
 		default:
 		}
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			result.TimedOut = true
-			exitCode = stop()
+			exitCode, exitedAt = stop()
 			break loop
 		}
 	}
-	result.WallMS = roundMS(time.Since(started))
+	result.WallMS = roundMS(exitedAt.Sub(started))
+	// Let output still in the pipe land, with the same grace
+	// WaitDelay used to give. Only the return waits now, not
+	// the recorded wall.
+	select {
+	case <-copied:
+	case <-time.After(time.Second):
+		closeRead()
+		<-copied
+	}
 	reapGroup()
 	result.ExitCode = exitCode
 	writer.flushRemainder()

@@ -40,7 +40,7 @@ Stored durations are usually in milliseconds (**ms**). One second (**s**) is 1,0
 
 | Label | How to read it |
 |---|---|
-| Wall time / Wall | Elapsed time around the launched process, including waiting. On the direct API path it times the HTTP exchange. For imported turns it runs from accepted prompt to last recorded activity. Setup and task validation can sit outside this interval. |
+| Wall time / Wall | Elapsed time around the launched process, including waiting. It ends when the agent exits. Output still draining after that exit does not count. On the direct API path it times the HTTP exchange. For imported turns it runs from accepted prompt to last recorded activity. Setup and task validation can sit outside this interval. |
 | Elapsed | While running, time since the recorded start. The final Wall value comes from the runner's measured interval. |
 | Model time / Model | Sum of call durations when all are available. Claude Code contributes reported whole-run API time. The direct API uses request elapsed time. Codex provides neither measure. An imported call starting before the turn, or an imported total exceeding its wall, can invalidate the total. Includes waiting visible to the harness. |
 | Model time, last call / wire time / wire_ms | Duration supplied for that model request. The direct API path measures it locally. “Slowest call” is the largest available call duration. Neither measures network transit alone. A run total cannot recover a missing per-call duration. |

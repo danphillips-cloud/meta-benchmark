@@ -288,7 +288,7 @@ func TestRunProcessDetachedDescendantCannotDefeatTimeout(t *testing.T) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 	if elapsed > 5*time.Second {
-		t.Errorf("WaitDelay should bound the wait, took %v", elapsed)
+		t.Errorf("the drain grace should bound the wait, took %v", elapsed)
 	}
 }
 
